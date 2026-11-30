@@ -74,7 +74,7 @@ public static class ConfigValidator
             if (!part.Contains('=')) e.Add($"Option '{part}' must look like Name=Value.");
         if (r.DocYearFilter && !r.UnitFilter) e.Add("The year filter works together with the LOCA + UNIT filter: switch that on too.");
 
-        if (r.AppMode == "VB" && (r.UnitFilter || r.DocYearFilter)) w.Add("VB companies are never filtered by LOCA / UNIT / year: these filters apply to MVC only.");
+        if (r.AppMode == "VB" && r.UnitFilter) w.Add("VB: the LOCA filter (and the year filter, if on) applies only where the table has that column; UNIT is never used in VB.");
         if (r.OpType == "UPLOAD_INSERT" && r.ItemKey is "face-consent" or "face-recognition" or "import-eye")
             w.Add($"'{r.ItemKey}' is served by its own call with business rules; only its table, scope and options are read from here.");
         else if (r.OpType == "UPLOAD_INSERT") w.Add("A generic upload accepts only the columns listed here, and fills LOCA / UNIT from the company (MVC).");

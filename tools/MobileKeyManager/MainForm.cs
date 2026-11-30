@@ -22,6 +22,7 @@ public sealed class MainForm : Form
     long? _pendingSelect;
     readonly Button _genKey = new() { Text = "Generate API key", Enabled = false };
     readonly Button _genPass = new() { Text = "Generate new password", Enabled = false };
+    readonly Button _setSecret = new() { Text = "Set password / API key…", Enabled = false };
     readonly Button _clearDevice = new() { Text = "Clear device binding", Enabled = false };
     readonly Button _auditLog = new() { Text = "Open audit log" };
     readonly Button _masters = new() { Text = "Master data setup…", Enabled = false };
@@ -79,7 +80,7 @@ public sealed class MainForm : Form
 
         // --- actions: buttons size to their text
         void Btn(Button b) { b.AutoSize = true; b.AutoSizeMode = AutoSizeMode.GrowAndShrink; b.Padding = new Padding(12, 4, 12, 4); b.Margin = new Padding(4, 4, 8, 4); }
-        foreach (var b in new[] { _add, _edit, _genKey, _genPass, _clearDevice, _masters, _keyBtn, _auditLog }) Btn(b);
+        foreach (var b in new[] { _add, _edit, _genKey, _genPass, _setSecret, _clearDevice, _masters, _keyBtn, _auditLog }) Btn(b);
         _auditLog.Margin = new Padding(40, 4, 8, 4);
         var bottom = new TableLayoutPanel { Dock = DockStyle.Bottom, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, ColumnCount = 1, Padding = new Padding(4, 6, 4, 4) };
         var addrRow = new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true, ColumnCount = 2 };
@@ -89,7 +90,7 @@ public sealed class MainForm : Form
         _api1.Dock = DockStyle.Fill; _api1.Margin = new Padding(0, 4, 8, 4);
         addrRow.Controls.Add(_api1, 1, 0);
         var btnRow = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = true };
-        btnRow.Controls.AddRange(new Control[] { _add, _edit, _genKey, _genPass, _clearDevice, _masters, _keyBtn, _auditLog });
+        btnRow.Controls.AddRange(new Control[] { _add, _edit, _genKey, _genPass, _setSecret, _clearDevice, _masters, _keyBtn, _auditLog });
         bottom.Controls.Add(addrRow, 0, 0);
         bottom.Controls.Add(btnRow, 0, 1);
 
@@ -113,6 +114,7 @@ public sealed class MainForm : Form
         _grid.CellDoubleClick += async (_, e) => { if (e.RowIndex >= 0) await EditCompanyAsync(); };
         _genKey.Click += async (_, _) => await GenerateKeyAsync();
         _genPass.Click += async (_, _) => await GeneratePasswordAsync();
+        _setSecret.Click += async (_, _) => await SetSecretAsync();
         _clearDevice.Click += async (_, _) => await ClearDeviceAsync();
         _auditLog.Click += (_, _) =>
         {
@@ -183,8 +185,7 @@ public sealed class MainForm : Form
         foreach (var r in _rows.Where(r => f == "" || $"{r.ClientName} {r.UserId} {r.Unit} {r.Loca}".Contains(f, StringComparison.OrdinalIgnoreCase)))
         {
             var i = _grid.Rows.Add(r.CtrlId, r.ClientName, r.UserId, r.Loca, r.Unit ?? "-", r.Mode.ToString(), r.Active ? "Active" : "Inactive",
-                r.Validity?.ToString("dd-MMM-yyyy") ?? "", !string.IsNullOrEmpty(r.ApiKeyHash) ? "Yes" : "NO",
-                !string.IsNullOrEmpty(r.PasswordHash) ? "Yes" : "NO",
+                r.Validity?.ToString("dd-MMM-yyyy") ?? "", HashState(r.ApiKeyHash, IsApiKeyHash), HashState(r.PasswordHash, IsPasswordHash),
                 string.IsNullOrWhiteSpace(r.DbUser) ? "NOT SET" : r.DbUser + (string.IsNullOrEmpty(r.DbPasswordEnc) ? " (no password)" : ""), r.PhoneId ?? "");
             _grid.Rows[i].Tag = r;
             if (r.CtrlId == keep) _grid.Rows[i].Selected = true;
@@ -193,12 +194,18 @@ public sealed class MainForm : Form
         UpdateButtons();
     }
 
+    // API 1 compares HASHES: a value typed straight into the table (plain text) can never sign in, so the list says so
+    static bool IsApiKeyHash(string s) => System.Text.RegularExpressions.Regex.IsMatch(s, "^[0-9A-Fa-f]{64}$");
+    static bool IsPasswordHash(string s) => s.StartsWith("v1.") && s.Split('.').Length == 4;
+    static string HashState(string? stored, Func<string, bool> isHash) =>
+        string.IsNullOrEmpty(stored) ? "NO" : isHash(stored) ? "Yes" : "PLAIN TEXT - set again";
+
     ControlRow? Selected() => _grid.SelectedRows.Count == 1 ? _grid.SelectedRows[0].Tag as ControlRow : null;
 
     void UpdateButtons()
     {
         _add.Enabled = _masters.Enabled = _repo != null;
-        _edit.Enabled = _genKey.Enabled = _genPass.Enabled = _clearDevice.Enabled = _repo != null && Selected() != null;
+        _edit.Enabled = _genKey.Enabled = _genPass.Enabled = _setSecret.Enabled = _clearDevice.Enabled = _repo != null && Selected() != null;
     }
 
     static string FirstLine(string s) => s.Split('\n')[0].Trim();
@@ -325,6 +332,31 @@ public sealed class MainForm : Form
             await LoadAsync();
         }
         catch (Exception ex) { MessageBox.Show(this, "The password could not be saved (nothing was changed):\n" + FirstLine(ex.Message), Text, MessageBoxButtons.OK, MessageBoxIcon.Warning); }
+    }
+
+    // the admin types the password and / or API key; only their hashes are stored (same as the generated ones)
+    async Task SetSecretAsync()
+    {
+        var r = Selected(); if (r == null || _repo == null) return;
+        using var dlg = new SetSecretDialog(Co(r), r.UserId);
+        if (dlg.ShowDialog(this) != DialogResult.OK) return;
+        try
+        {
+            var done = new List<string>();
+            if (dlg.NewPassword != null)
+            {
+                if (!await _repo.SetPasswordHash(r.CtrlId, Hashing.HashPassword(dlg.NewPassword))) { MessageBox.Show(this, "The row no longer exists. Refresh the list.", Text); return; }
+                AppSettings.Audit("Password set by admin", r.CtrlId, Co(r), r.UserId); done.Add("password");
+            }
+            if (dlg.NewApiKey != null)
+            {
+                if (!await _repo.SetApiKeyHash(r.CtrlId, Hashing.HashApiKey(dlg.NewApiKey))) { MessageBox.Show(this, "The row no longer exists. Refresh the list.", Text); return; }
+                AppSettings.Audit("API key set by admin", r.CtrlId, Co(r), r.UserId); done.Add("API key");
+            }
+            _status.Text = $"New {string.Join(" and ", done)} stored for {Co(r)} ({r.UserId}).";
+            await LoadAsync();
+        }
+        catch (Exception ex) { MessageBox.Show(this, "Could not save (nothing more was changed):\n" + FirstLine(ex.Message), Text, MessageBoxButtons.OK, MessageBoxIcon.Warning); }
     }
 
     async Task ClearDeviceAsync()

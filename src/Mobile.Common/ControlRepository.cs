@@ -17,7 +17,7 @@ public class ControlRepository
     }
 
     const string ControlCols = "CTRL_ID, LOCA, UNIT, MAIN_UNIT, USER_ID, PASSWORD_HASH, API_KEY_HASH, IP_ADDRESS, HOSTED_PORT, CLIENT_NAME_DISPLAY, " +
-        "DATABASE_PORT, DATABASE_NAME, SCHEMA_NAME, DOC_YEAR, PHONE_ID, TOKEN_MINUTES, API_CLIENTS, STATUS, MOBILE_ACTIVE_DATE, MOBILE_VALIDITY, DB_USER, DB_PASSWORD_ENC, DB_HOST";
+        "DATABASE_PORT, DATABASE_NAME, SCHEMA_NAME, DOC_YEAR, PHONE_ID, TOKEN_MINUTES, API_CLIENTS, STATUS, MOBILE_ACTIVE_DATE, MOBILE_VALIDITY, DB_USER, DB_PASSWORD_ENC, DB_HOST, API2_KEY";
 
     static string? S(OracleDataReader r, string n) { var i = r.GetOrdinal(n); return r.IsDBNull(i) ? null : r.GetString(i).Trim(); }
     static int I(OracleDataReader r, string n, int d) { var i = r.GetOrdinal(n); return r.IsDBNull(i) ? d : Convert.ToInt32(r.GetValue(i)); }
@@ -33,7 +33,7 @@ public class ControlRepository
         DocYear = S(r, "DOC_YEAR"),
         PhoneId = S(r, "PHONE_ID") is { Length: > 0 } p ? p : null, TokenMinutes = I(r, "TOKEN_MINUTES", 720), ApiClients = S(r, "API_CLIENTS"),
         Active = S(r, "STATUS") == "Y", ActiveDate = D(r, "MOBILE_ACTIVE_DATE"), Validity = D(r, "MOBILE_VALIDITY"),
-        DbUser = S(r, "DB_USER"), DbPasswordEnc = S(r, "DB_PASSWORD_ENC"), DbHost = S(r, "DB_HOST"),
+        DbUser = S(r, "DB_USER"), DbPasswordEnc = S(r, "DB_PASSWORD_ENC"), DbHost = S(r, "DB_HOST"), Api2Key = S(r, "API2_KEY"),
     };
 
     // the single active row of this login (the unique index guarantees at most one); null = unknown login / none active
@@ -249,10 +249,19 @@ public class ControlRepository
         return await r.ReadAsync(ct) ? Map((OracleDataReader)r) : null;
     }
 
-    // binds the device on first use; false = a different device is already bound
+    // the same phone id written with or without spaces / dashes / colons and in any case is the same device ("E10F 575B" = "e10f575b")
+    public static bool SameDevice(string? a, string? b) =>
+        !string.IsNullOrWhiteSpace(a) && !string.IsNullOrWhiteSpace(b) && string.Equals(NormDevice(a), NormDevice(b), StringComparison.OrdinalIgnoreCase);
+    static string NormDevice(string s) => new(s.Where(ch => ch is not (' ' or '-' or ':')).ToArray());
+
+    // MOBILE_CONTROL.PHONE_ID: blank = every phone of the company may sign in (each phone is then checked by API 2 against the
+    // customer's M_MACHINE); filled = only that one phone. Nothing is registered here any more.
+    public static bool DeviceAllowed(ControlRow c, string deviceId) => c.PhoneId == null || SameDevice(c.PhoneId, deviceId);
+
+    // OLD behaviour, kept for reference / tools: binds the phone on first use; false = a different phone is already bound
     public async Task<bool> BindDevice(ControlRow c, string deviceId, CancellationToken ct = default)
     {
-        if (c.PhoneId != null) return string.Equals(c.PhoneId, deviceId, StringComparison.OrdinalIgnoreCase);
+        if (c.PhoneId != null) return SameDevice(c.PhoneId, deviceId);
         using var con = new OracleConnection(_cs);
         await con.OpenAsync(ct);
         using var cmd = con.CreateCommand();
@@ -260,7 +269,13 @@ public class ControlRepository
         cmd.CommandText = "UPDATE CLASSICNEW.MOBILE_CONTROL SET PHONE_ID = :p WHERE CTRL_ID = :id AND (PHONE_ID IS NULL OR TRIM(PHONE_ID) IS NULL)";
         cmd.Parameters.Add("p", OracleDbType.Varchar2).Value = deviceId;
         cmd.Parameters.Add("id", OracleDbType.Int64).Value = c.CtrlId;
-        return await cmd.ExecuteNonQueryAsync(ct) == 1;
+        if (await cmd.ExecuteNonQueryAsync(ct) == 1) return true;
+        // another sign-in bound a device a moment ago: allowed only if it was this same phone
+        using var chk = con.CreateCommand();
+        chk.BindByName = true;
+        chk.CommandText = "SELECT TRIM(PHONE_ID) FROM CLASSICNEW.MOBILE_CONTROL WHERE CTRL_ID = :id";
+        chk.Parameters.Add("id", OracleDbType.Int64).Value = c.CtrlId;
+        return SameDevice((await chk.ExecuteScalarAsync(ct))?.ToString(), deviceId);
     }
 
     static List<string> Csv(string? s) => (s ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList();

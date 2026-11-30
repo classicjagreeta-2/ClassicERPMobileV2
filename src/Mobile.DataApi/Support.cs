@@ -8,34 +8,28 @@ public class Ctx
 {
     public ControlRow Row { get; }
     public List<MasterItem> Items { get; }
-    public Ctx(ControlRow row, List<MasterItem> items) { Row = row; Items = items; }
+    readonly Func<MasterItem, ISet<string>?> _columns;
+    // columns: the LOCA / UNIT / DOC_YEAR columns a table really has (looked up once and cached by the caller); null = not checked
+    public Ctx(ControlRow row, List<MasterItem> items, Func<MasterItem, ISet<string>?>? columns = null) { Row = row; Items = items; _columns = columns ?? (_ => null); }
 
     public MasterItem? Item(string key) => Items.FirstOrDefault(i => i.ItemKey.Equals(key, StringComparison.OrdinalIgnoreCase));
     public string Table(MasterItem m) => MasterQuery.Schema(m, Row) + "." + m.Table;
+    public ISet<string>? Columns(MasterItem m) => Row.Mode == AppMode.VB && m.UnitFilter ? _columns(m) : null;   // only VB skips missing columns
 
-    // MVC: " AND LOCA = :loca AND UNIT = :unit [AND DOC_YEAR = :docyear]" (VB: nothing). Values come from the control row, never from the phone.
-    public string ScopeSql(MasterItem m)
-    {
-        if (!m.UnitFilter) return "";
-        return " AND LOCA = :loca AND UNIT = :unit" + (m.DocYearFilter ? " AND DOC_YEAR = :docyear" : "");
-    }
+    // MVC: LOCA + UNIT (+ DOC_YEAR); VB: LOCA (+ DOC_YEAR), only the columns the table has. Values come from the control row, never from the phone.
+    public List<(string Column, string Bind, string Value)> Scope(MasterItem m) => MasterQuery.Scope(m, Row, Columns(m));
+
+    public string ScopeSql(MasterItem m) => string.Concat(Scope(m).Select(s => $" AND {s.Column} = :{s.Bind}"));
 
     public void BindScope(OracleCommand c, MasterItem m)
     {
-        if (!m.UnitFilter) return;
-        c.Parameters.Add("loca", OracleDbType.Varchar2).Value = Row.Loca;
-        c.Parameters.Add("unit", OracleDbType.Varchar2).Value = Row.Unit;
-        if (m.DocYearFilter) c.Parameters.Add("docyear", OracleDbType.Varchar2).Value = Row.EffectiveDocYear;
+        foreach (var s in Scope(m)) c.Parameters.Add(s.Bind, OracleDbType.Varchar2).Value = s.Value;
     }
 
-    // extra columns for an INSERT into a scoped (MVC) table
+    // extra columns for an INSERT into a scoped table (the row gets the company's LOCA / UNIT / DOC_YEAR)
     public void AddScopeColumns(OracleCommand c, MasterItem m, List<string> cols, List<string> vals)
     {
-        if (!m.UnitFilter) return;
-        cols.Add("LOCA"); vals.Add(":loca"); cols.Add("UNIT"); vals.Add(":unit");
-        c.Parameters.Add("loca", OracleDbType.Varchar2).Value = Row.Loca;
-        c.Parameters.Add("unit", OracleDbType.Varchar2).Value = Row.Unit;
-        if (m.DocYearFilter) { cols.Add("DOC_YEAR"); vals.Add(":docyear"); c.Parameters.Add("docyear", OracleDbType.Varchar2).Value = Row.EffectiveDocYear; }
+        foreach (var s in Scope(m)) { cols.Add(s.Column); vals.Add(":" + s.Bind); c.Parameters.Add(s.Bind, OracleDbType.Varchar2).Value = s.Value; }
     }
 }
 

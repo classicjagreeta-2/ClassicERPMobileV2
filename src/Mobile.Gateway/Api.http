@@ -6,12 +6,12 @@
 #   1st time : call API 1 (request 1) with the company login, password and API key -> you get "appConfig". The app SAVES it as its
 #              config file: API 2 address + end points, company details and the access token. No database connection is in it.
 #   from then: the app reads its file and calls ONLY API 2 with  Authorization: Bearer <appConfig.auth.token>  (requests 2-5).
-#              The device is validated by API 2 (request 5). API 1 is called again by the app itself when refreshAfter is reached.
+#              API 1 binds the login to the first phone (x-device-id); the app user is checked by API 2 (request 5). API 1 is called again by the app itself when refreshAfter is reached.
 
 @api1 = http://localhost:5090
 @api2 = http://localhost:5091
 
-# The company's details (from MobileKeyManager); deviceId is the phone's id, checked by API 2.
+# The company's details (from MobileKeyManager); deviceId is the phone's id: API 1 binds the login to the first phone, API 2 checks the app user's phone.
 @username = <company login>
 @password = <company password>
 @apikey = <company API key>
@@ -27,6 +27,7 @@ POST {{api1}}/gateway/v1/provision
 x-username: {{username}}
 x-password: {{password}}
 x-api-key: {{apikey}}
+x-device-id: {{deviceId}}
 
 ### 2. From now on only API 2: the masters this company's database says to read, in order (send request 1 first)
 GET {{api2}}/mobile/v1/plan

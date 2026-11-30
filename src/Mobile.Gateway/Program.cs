@@ -10,7 +10,7 @@ using Mobile.Common;
 // Settings (environment variables preferred):
 //   Gateway__ConnectionString   Oracle connection to CLASSICNEW (reads MOBILE_CONTROL)
 //   Gateway__ConfigKey          seals the access token; the SAME key is set on every API 2 (>= 32 characters)
-//   Gateway__MaxTokenHours      the longest an access token lives (default 12). The app gets a new one from API 1 by itself, so a login that is
+//   Gateway__MaxTokenHours      the longest an access token lives (default 24 = the app renews about once a day). The app gets a new one from API 1 by itself, so a login that is
 //                               blocked or expired in MOBILE_CONTROL loses API 2 access within this time.
 //   Gateway__Api2Scheme         http (default) | https;  Gateway__EnableSwagger  true | false
 var builder = WebApplication.CreateBuilder(args);
@@ -18,7 +18,7 @@ builder.Host.UseWindowsService();   // runs as a Windows service when started by
 var cfg = builder.Configuration.GetSection("Gateway");
 var cs = cfg["ConnectionString"] ?? throw new InvalidOperationException("Gateway:ConnectionString is not set.");
 var sealer = new ConfigSealer(cfg["ConfigKey"] ?? "");
-var maxTokenHours = double.TryParse(cfg["MaxTokenHours"], System.Globalization.CultureInfo.InvariantCulture, out var mh) && mh is >= 0.25 and <= 24 * 31 ? mh : 12;
+var maxTokenHours = double.TryParse(cfg["MaxTokenHours"], System.Globalization.CultureInfo.InvariantCulture, out var mh) && mh is >= 0.25 and <= 24 * 31 ? mh : 24;
 var scheme = cfg["Api2Scheme"] is "https" ? "https" : "http";
 var repo = new ControlRepository(cs);
 
@@ -40,15 +40,16 @@ var log = app.Logger;
 
 app.MapGet("/health", () => Results.Json(new { status = "ok", service = "Mobile.Gateway" }));
 
-// POST /gateway/v1/provision   headers: x-username, x-password, x-api-key
-// No device id here: API 1 is the customer-level sign-in the app calls before anything else. The phone / user device is validated later
-// by API 2 against the customer's own database (GET /mobile/v1/auth/device-check).
+// POST /gateway/v1/provision   headers: x-username, x-password, x-api-key, x-device-id
+// Every phone of the company signs in here (the app does it silently). MOBILE_CONTROL.PHONE_ID blank = all the company's phones may sign
+// in; filled = only that one phone (403 otherwise). Each phone is checked by API 2 against the customer's machine master (M_MACHINE)
+// when it asks for API 2's token.
 app.MapPost("/gateway/v1/provision", async (HttpContext c, CancellationToken ct) =>
 {
     var h = c.Request.Headers;
-    string user = h["x-username"].ToString().Trim(), pass = h["x-password"].ToString(), key = h["x-api-key"].ToString();
-    if (user.Length is 0 or > 30 || pass.Length is 0 or > 200 || key.Length is 0 or > 100)
-        return Results.Json(new { success = false, message = "Send x-username, x-password and x-api-key as headers." }, statusCode: 400);
+    string user = h["x-username"].ToString().Trim(), pass = h["x-password"].ToString(), key = h["x-api-key"].ToString(), device = h["x-device-id"].ToString().Trim();
+    if (user.Length is 0 or > 30 || pass.Length is 0 or > 200 || key.Length is 0 or > 100 || device.Length is 0 or > 60)
+        return Results.Json(new { success = false, message = "Send x-username, x-password, x-api-key and x-device-id as headers." }, statusCode: 400);
 
     const string bad = "Login, password or API key is incorrect, or the mobile access is not active.";
     var row = await repo.FindActiveByUser(user, ct);
@@ -59,6 +60,13 @@ app.MapPost("/gateway/v1/provision", async (HttpContext c, CancellationToken ct)
     {
         log.LogWarning("Provision refused for {User} from {Ip}", user, c.Connection.RemoteIpAddress);
         return Results.Json(new { success = false, message = bad }, statusCode: 401);
+    }
+    // PHONE_ID blank = any phone of the company (API 2 checks each phone in M_MACHINE); filled = only that phone
+    if (!ControlRepository.DeviceAllowed(row, device))
+    {
+        log.LogWarning("Provision refused for {User}: registered to a different device", user);
+        return Results.Json(new { success = false, reason = "device-mismatch",
+            message = "This login is registered to another phone. Ask the office to clear the device in MobileKeyManager." }, statusCode: 403);
     }
 
     // the token lives the SHORTEST of: Gateway__MaxTokenHours, the company's TOKEN_MINUTES (> 0), the end of its valid-until day.
@@ -91,8 +99,12 @@ app.MapPost("/gateway/v1/provision", async (HttpContext c, CancellationToken ct)
         api2 = new
         {
             baseUrl = api2,
+            // API 2's own key (MOBILE_CONTROL.API2_KEY = DataApi__ApiKey on that server). The app sends it with auth.token to
+            // endpoints.token and gets API 2's access token, which every other API 2 call uses.
+            apiKey = row.Api2Key,
             endpoints = new
             {
+                token = "/mobile/v1/auth/token",
                 plan = "/mobile/v1/plan",
                 masters = "/mobile/v1/masters/{key}",
                 updateMaster = "/mobile/v1/masters/{key}/{id}",

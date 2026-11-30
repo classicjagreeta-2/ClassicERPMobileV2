@@ -90,22 +90,58 @@ public class ClientConfig
 
 public class ConfigSealer
 {
-    const string Purpose = "mobile-config-v3";
-    readonly string _secret;
-    public ConfigSealer(string secret) { Gcm.Key(secret); _secret = secret; }   // fails early on a short key
-
-    public string Seal(ClientConfig c) => "c3." + Gcm.Seal(_secret, Purpose, JsonSerializer.SerializeToUtf8Bytes(c));
-
-    // (config, null) when valid; (null, reason) when not: "invalid" (not made by API 1 / changed) or "expired"
-    public (ClientConfig? Config, string? Problem) Open(string? blob, DateTimeOffset? now = null)
+    // API 1's sign-in token ("c3.") and API 2's own access token ("a2.") are sealed with the same key but a different purpose,
+    // so one can never be used as the other.
+    public const string SignIn = "c3.", Api2Access = "a2.";
+    readonly string _secret, _prefix, _purpose;
+    public ConfigSealer(string secret, string prefix = SignIn)
     {
-        if (string.IsNullOrEmpty(blob) || blob.Length > 8192 || !blob.StartsWith("c3.")) return (null, "invalid");
-        var plain = Gcm.Open(_secret, Purpose, blob[3..]);
+        Gcm.Key(secret);   // fails early on a short key
+        _secret = secret; _prefix = prefix;
+        _purpose = prefix == Api2Access ? "mobile-api2-access-v1" : "mobile-config-v3";
+    }
+
+    public string Seal(ClientConfig c) => _prefix + Gcm.Seal(_secret, _purpose, JsonSerializer.SerializeToUtf8Bytes(c));
+
+    // (config, null) when valid; (null, reason) when not: "invalid" (not made by us / changed / other kind of token) or "expired"
+    // allowExpired: an expired but genuine token is still returned (API 2's refresh call decides by its own rules)
+    public (ClientConfig? Config, string? Problem) Open(string? blob, DateTimeOffset? now = null, bool allowExpired = false)
+    {
+        if (string.IsNullOrEmpty(blob) || blob.Length > 8192 || !blob.StartsWith(_prefix)) return (null, "invalid");
+        var plain = Gcm.Open(_secret, _purpose, blob[3..]);
         if (plain == null) return (null, "invalid");
         ClientConfig? c;
         try { c = JsonSerializer.Deserialize<ClientConfig>(plain); } catch (JsonException) { return (null, "invalid"); }
         if (c == null || c.V != 3) return (null, "invalid");
-        if (c.Exp < (now ?? DateTimeOffset.UtcNow).ToUnixTimeSeconds()) return (null, "expired");
+        if (!allowExpired && c.Exp < (now ?? DateTimeOffset.UtcNow).ToUnixTimeSeconds()) return (null, "expired");
         return (c, null);
+    }
+}
+
+// API 2's own token lifetime. Iat in the token = when the phone last signed in to API 1; it is NOT changed by API 2's refresh, so the
+// phone must sign in to API 1 again every SignInMaxDays (that is when a company blocked centrally is stopped).
+public static class Api2Tokens
+{
+    // the end of the company's validity day (local server time), or null when it has no end date
+    public static DateTimeOffset? ValidityEnd(ClientConfig c) => c.ValidTo == null ? null : new DateTimeOffset(c.ValidTo.Value.Date.AddDays(1));
+
+    // the latest moment API 2 may still refresh this phone without a new API 1 sign-in
+    public static DateTimeOffset SignInRequiredBy(ClientConfig c, int signInMaxDays) => DateTimeOffset.FromUnixTimeSeconds(c.Iat).AddDays(signInMaxDays);
+
+    // null = may refresh; otherwise the reason ("signin-required" or "company-expired")
+    public static string? RefreshRefused(ClientConfig c, DateTimeOffset now, int signInMaxDays)
+    {
+        if (ValidityEnd(c) is { } end && now >= end) return "company-expired";
+        if (now >= SignInRequiredBy(c, signInMaxDays)) return "signin-required";
+        return null;
+    }
+
+    // the new expiry: tokenHours from now, but never past the validity end or the sign-in deadline
+    public static DateTimeOffset NextExpiry(ClientConfig c, DateTimeOffset now, double tokenHours, int signInMaxDays)
+    {
+        var exp = now.AddHours(tokenHours);
+        if (ValidityEnd(c) is { } end && end < exp) exp = end;
+        var deadline = SignInRequiredBy(c, signInMaxDays);
+        return deadline < exp ? deadline : exp;
     }
 }

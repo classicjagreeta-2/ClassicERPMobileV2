@@ -6,7 +6,8 @@
   Reads each program's settings and port from its start script in this folder (Start-API1-Gateway.cmd, Start-API2-DataApi.cmd), so the
   passwords and keys stay in ONE place. Creates the services, stores their settings for the service only, opens the Windows firewall for
   the two ports, starts them and checks /health.  Run it as Administrator (Install-Services.cmd does that for you).
-  Safe to run again: an existing service of the same name is replaced.
+  Safe to run again: an existing service of the same name is replaced. An API whose program folder and start script are both missing
+  from this folder is skipped, so the same script installs API 2 alone on a server that runs only API 2.
 
   -DryRun   shows what would be done (setting VALUES are never printed) and changes nothing; needs no administrator rights.
 #>
@@ -36,6 +37,8 @@ if ($DryRun) { Write-Host '*** DRY RUN: nothing is changed, setting values are h
 
 foreach ($s in $services) {
     Write-Host ''; Write-Host "== $($s.Display)" -ForegroundColor Cyan
+    # a folder made for one API only (e.g. API 2 on a customer server) has neither the program nor the start script of the other: skip it
+    if (-not (Test-Path $s.Exe) -and -not (Test-Path $s.EnvFile)) { Write-Host '   not in this folder - skipped'; continue }
     if (-not (Test-Path $s.Exe)) { throw "Program not found: $($s.Exe)" }
     if (-not (Test-Path $s.EnvFile)) { throw "Settings file not found: $($s.EnvFile)" }
     $cfg = Read-Settings $s.EnvFile

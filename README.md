@@ -12,7 +12,7 @@ FROM THEN    Phone reads its saved file --> API 2  Mobile.DataApi (the client's 
 ```
 
 * **API 1 is called the first time**, and then by the app itself (no user action) whenever `refreshAfter` is reached.
-  The token is **short-lived** (at most `Gateway__MaxTokenHours`, default 12 h; `TOKEN_MINUTES` or the valid-until date can make it shorter)
+  The token is **short-lived** (at most `Gateway__MaxTokenHours`, default 24 h, renewed at 80% = about every 19 h; `TOKEN_MINUTES` or the valid-until date can make it shorter)
   because API 2 cannot cancel one: blocking a login or ending its validity in MOBILE_CONTROL cuts it off at its next refresh.
 * **No database connection ever goes to the phone.** The access token only says which company / mode / LOCA-UNIT / schema and until when;
   it is sealed so the phone cannot read or change it.
@@ -49,10 +49,11 @@ own key store (Android Keystore / iOS Keychain), before saving the file. API 1 o
 2. **Each client database**: the master setup table. Either run `sql\03_client_mobile_master_config.sql` connected as the client's login, or open
    *Master data setup…* in MobileKeyManager, choose the company, *Open its database*, and answer *Yes* when it offers to create the table.
 3. MobileKeyManager: *Encryption key…* (once per Windows user), then *Add company…* (database user + password, saved encrypted) and generate its API key / password.
-4. API 1 environment: `Gateway__ConnectionString`, `Gateway__ConfigKey` (+ optional `Gateway__MaxTokenHours` default 12, `Gateway__Api2Scheme`, `Gateway__EnableSwagger`).
+4. API 1 environment: `Gateway__ConnectionString`, `Gateway__ConfigKey` (+ optional `Gateway__MaxTokenHours` default 24, `Gateway__Api2Scheme`, `Gateway__EnableSwagger`).
 5. API 2 environment (each client server): `DataApi__ConfigKey`, `DataApi__DbService`, `DataApi__DbUser`, `DataApi__DbPassword`
    (+ optional `DataApi__DbHost` default localhost, `DataApi__DbPort` default 1521, `DataApi__EnableSwagger`).
-6. Phone: `POST /gateway/v1/provision` with headers `x-username`, `x-password`, `x-api-key` (no device id); **save `appConfig`** as the app's config file.
+6. Phone: `POST /gateway/v1/provision` with headers `x-username`, `x-password`, `x-api-key`, `x-device-id`; **save `appConfig`** as the app's config file.
+   API 1 binds the company login to ONE phone: `MOBILE_CONTROL.PHONE_ID` blank = the first phone that signs in is registered; another phone gets 403 `device-mismatch` until the binding is cleared in MobileKeyManager. The app must send the same device id on every renewal.
    The device is validated by API 2 afterwards: `GET /mobile/v1/auth/device-check?username=&deviceId=` against the customer's own database.
    From then on read the file and call `api2.baseUrl` + an end point with `Authorization: Bearer <auth.token>`. Face, consent and attendance calls also send `x-app-user`.
    When `refreshAfter` is reached, or API 2 answers 401 with `reason: "token-expired"`, call API 1 again with the saved user name / password / API key,
@@ -86,7 +87,7 @@ in a client database; VB and MVC filters (MVC on `TMVC_*` test copies, `sql\test
 | Program | Port | Address |
 |---|---|---|
 | old Classic mobile API (unchanged) | 90 | http://103.234.116.64:90/ |
-| **API 1** (Mobile.Gateway) | **91** | http://103.234.116.64:91/ - give this to the apps |
-| **API 2** (Mobile.DataApi) | **92** | http://103.234.116.64:92/ - saved in MOBILE_CONTROL (IP_ADDRESS / HOSTED_PORT) for the companies on this server |
+| **API 1** (Mobile.Gateway) | **93** | http://103.234.116.64:93/ - give this to the apps |
+| **API 2** (Mobile.DataApi) | **94** | http://103.234.116.64:94/ - saved in MOBILE_CONTROL (IP_ADDRESS / HOSTED_PORT) for the companies on this server |
 
-Copy publish\server64\ to the server and follow DEPLOY-64-SERVER.txt (firewall rules for 91 and 92, then run the two start scripts).
+Copy publish\server64\ to the server and follow DEPLOY-64-SERVER.txt (Install-Services.cmd as administrator; opens 93 and 94).

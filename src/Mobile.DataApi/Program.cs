@@ -7,12 +7,17 @@ using Mobile.Common;
 using Mobile.DataApi;
 using Oracle.ManagedDataAccess.Client;
 
-// API 2 - runs on each client server (the IP:Hosted_port the phone was given). It has NO central database. Every call carries the
-// access token API 1 issued (Authorization: Bearer <token>): it says which company / mode / LOCA-UNIT / schema the phone serves, but holds
-// no database connection. API 2 connects to the client's database with the login in ITS OWN settings below, reads the master setup table
-// (MOBILE_MASTER_CONFIG) and fetches the data it describes.
+// API 2 - runs on each client server (the IP:Hosted_port the phone was given). It has NO central database.
+// 1. POST /mobile/v1/auth/token  headers x-api-key (this server's API 2 key, given to the app as appConfig.api2.apiKey) and
+//    x-signin-token (appConfig.auth.token from API 1). Both must be right; API 2 then issues ITS OWN access token ("a2.").
+// 2. Every other call carries that API 2 token (Authorization: Bearer <a2 token>): it says which company / mode / LOCA-UNIT / schema the
+//    phone serves, but holds no database connection. API 2 connects to the client's database with the login in ITS OWN settings below,
+//    reads the master setup table (MOBILE_MASTER_CONFIG) and fetches the data it describes.
 // Settings (environment variables preferred):
 //   DataApi__ConfigKey      the SAME key as Gateway__ConfigKey (>= 32 characters)
+//   DataApi__ApiKey         this server's API 2 key (16+ characters); the same value goes into MOBILE_CONTROL.API2_KEY of its companies
+//   DataApi__TokenHours     how long one API 2 token / refresh lasts (default 24)
+//   DataApi__SignInMaxDays  how often the phone must sign in to API 1 again; API 2 refreshes on its own until then (default 30)
 //   DataApi__DbService      Oracle service name of the client database (required)
 //   DataApi__DbUser         database user (required);  DataApi__DbPassword  its password (required)
 //   DataApi__DbHost         Oracle host as seen from THIS server (default localhost);  DataApi__DbPort  (default 1521)
@@ -20,7 +25,13 @@ using Oracle.ManagedDataAccess.Client;
 var builder = WebApplication.CreateBuilder(args);
 builder.Host.UseWindowsService();   // runs as a Windows service when started by the service manager; an ordinary console program otherwise
 var cfg = builder.Configuration.GetSection("DataApi");
-var sealer = new ConfigSealer(cfg["ConfigKey"] ?? "");
+var signIn = new ConfigSealer(cfg["ConfigKey"] ?? "", ConfigSealer.SignIn);        // opens API 1's sign-in token (token call only)
+var sealer = new ConfigSealer(cfg["ConfigKey"] ?? "", ConfigSealer.Api2Access);    // API 2's own access tokens (every other call)
+var api2Key = (cfg["ApiKey"] ?? "").Trim();
+// API 2's own token: each refresh gives tokenHours more, but the phone must sign in to API 1 again every signInMaxDays
+var tokenHours = double.TryParse(cfg["TokenHours"], System.Globalization.CultureInfo.InvariantCulture, out var th) && th is >= 1 and <= 24 * 7 ? th : 24;
+var signInMaxDays = int.TryParse(cfg["SignInMaxDays"], out var sd) && sd is >= 1 and <= 365 ? sd : 30;
+if (api2Key.Length is > 0 and < 16) throw new InvalidOperationException("DataApi:ApiKey must be at least 16 characters.");
 string Need(string k) => string.IsNullOrWhiteSpace(cfg[k]) ? throw new InvalidOperationException($"DataApi:{k} is not set.") : cfg[k]!.Trim();
 var dbHost = string.IsNullOrWhiteSpace(cfg["DbHost"]) ? "localhost" : cfg["DbHost"]!.Trim();
 var dbService = Need("DbService");
@@ -39,7 +50,7 @@ if (swagger)
     {
         o.OperationFilter<AppUserHeader>();
         o.AddSecurityDefinition("Bearer", new Microsoft.OpenApi.Models.OpenApiSecurityScheme
-        { Type = Microsoft.OpenApi.Models.SecuritySchemeType.Http, Scheme = "bearer", Description = "The \"config\" value returned by API 1 (POST /gateway/v1/provision)" });
+        { Type = Microsoft.OpenApi.Models.SecuritySchemeType.Http, Scheme = "bearer", Description = "API 2's access token: the \"token\" returned by POST /mobile/v1/auth/token" });
         o.AddSecurityRequirement(new Microsoft.OpenApi.Models.OpenApiSecurityRequirement
         {{ new Microsoft.OpenApi.Models.OpenApiSecurityScheme { Reference = new Microsoft.OpenApi.Models.OpenApiReference { Type = Microsoft.OpenApi.Models.ReferenceType.SecurityScheme, Id = "Bearer" } }, Array.Empty<string>() }});
     });
@@ -66,6 +77,20 @@ async Task<(ControlRow Row, List<MasterItem> Items)> Load(ClientConfig config, s
     return (row, items);
 }
 
+// which of LOCA / UNIT / DOC_YEAR a table has (VB filters only by the columns that exist); read once per table, kept while API 2 runs
+var scopeCols = new ConcurrentDictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
+ISet<string> ScopeColumns(MasterItem m, ControlRow row) => scopeCols.GetOrAdd(MasterQuery.Schema(m, row) + "." + m.Table, _ =>
+{
+    using var con = new OracleConnection(connString); con.Open();
+    using var c = con.CreateCommand(); c.BindByName = true;
+    c.CommandText = "SELECT COLUMN_NAME FROM ALL_TAB_COLUMNS WHERE OWNER = UPPER(:o) AND TABLE_NAME = UPPER(:t) AND COLUMN_NAME IN ('LOCA','UNIT','DOC_YEAR')";
+    c.Parameters.Add("o", OracleDbType.Varchar2).Value = MasterQuery.Schema(m, row);
+    c.Parameters.Add("t", OracleDbType.Varchar2).Value = m.Table;
+    var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+    using var r = c.ExecuteReader(); while (r.Read()) set.Add(r.GetString(0));
+    return set;
+});
+
 static void Bind(OracleCommand cmd, Dictionary<string, object?> binds)
 {
     foreach (var (k, v) in binds) cmd.Parameters.Add(k, OracleDbType.Varchar2).Value = v ?? DBNull.Value;
@@ -82,8 +107,8 @@ v1.AddEndpointFilter(async (ctx, next) =>
     if (config == null)
         // reason: "token-expired" = get a new token from API 1 silently and retry; "token-invalid" = sign in to API 1 again
         return Results.Json(new { success = false, reason = problem == "expired" ? "token-expired" : "token-invalid", message = problem == "expired"
-            ? "The saved configuration has expired. Get a new one from API 1."
-            : "Not signed in. Send the configuration you got from API 1 as Authorization: Bearer <config>." }, statusCode: 401);
+            ? "The API 2 token has expired. Renew it with POST /mobile/v1/auth/refresh (no API 1 needed)."
+            : "Send API 2's token (from POST /mobile/v1/auth/token) as Authorization: Bearer <token>." }, statusCode: 401);
     ControlRow row; List<MasterItem> items;
     try { (row, items) = await Load(config, blob!, http.RequestAborted); }
     catch (Exception ex) when (ex is not OperationCanceledException)
@@ -92,11 +117,111 @@ v1.AddEndpointFilter(async (ctx, next) =>
         return Results.Json(new { success = false, message = "This company's database could not be reached, or its MOBILE_MASTER_CONFIG table is missing." }, statusCode: 503);
     }
     http.Items["row"] = row; http.Items["items"] = items;
-    http.Items["ctx"] = new Ctx(row, items);
+    http.Items["ctx"] = new Ctx(row, items, m => ScopeColumns(m, row));
     return await next(ctx);
 });
 
 app.MapGet("/health", () => Results.Json(new { status = "ok", service = "Mobile.DataApi" }));
+
+// POST /mobile/v1/auth/token   headers: x-api-key (API 2 key = appConfig.api2.apiKey), x-signin-token (appConfig.auth.token from API 1),
+//                              x-device-id (this phone)
+// Returns API 2's own access token for the same company, valid until the sign-in token expires. Outside the v1 group: it is the one
+// call that does not need an API 2 token yet.
+// Machine check: when the company has an active 'machine' item (OP_TYPE CONTROL, e.g. table M_MACHINE, COLUMN_LIST = device column,
+// machine code column, name column), the phone must be in that table for the company's LOCA (+ UNIT in MVC). The office registers
+// phones there; an unknown phone gets 403 device-not-registered with its id, so it can be given to the office.
+// header x-api-key must be this server's API 2 key; null = fine, otherwise the reply to send
+IResult? KeyRefused(HttpContext c, string call)
+{
+    if (api2Key == "") return Results.Json(new { success = false, message = "The API 2 key is not set on this server (DataApi__ApiKey)." }, statusCode: 503);
+    var given = Encoding.UTF8.GetBytes(c.Request.Headers["x-api-key"].ToString().Trim()); var mine = Encoding.UTF8.GetBytes(api2Key);
+    if (given.Length == mine.Length && CryptographicOperations.FixedTimeEquals(given, mine)) return null;
+    log.LogWarning("API 2 {Call} refused: wrong API 2 key from {Ip}", call, c.Connection.RemoteIpAddress);
+    return Results.Json(new { success = false, reason = "api-key-invalid", message = "The API 2 key is wrong. Use appConfig.api2.apiKey." }, statusCode: 401);
+}
+
+// the phone (header x-device-id) must be in the customer's machine master when the company has the 'machine' item.
+// Returns (reply to send, null) when refused, or (null, machine) when fine (machine = null if the company has no machine check).
+async Task<(IResult? Refused, object? Machine)> MachineCheck(HttpContext c, ClientConfig config, string blob)
+{
+    var device = c.Request.Headers["x-device-id"].ToString().Trim();
+    try
+    {
+        var (row, items) = await Load(config, blob, c.RequestAborted);
+        var mi = items.FirstOrDefault(i => i.ItemKey.Equals("machine", StringComparison.OrdinalIgnoreCase) && i.Op == OpType.Control);
+        if (mi == null) return (null, null);
+        if (device.Length is 0 or > 60) return (Results.Json(new { success = false, message = "Send this phone's device id in header x-device-id." }, statusCode: 400), null);
+        MasterQuery.Validate(mi, row);
+        string devCol = mi.Columns.ElementAtOrDefault(0) ?? "PHONE_ID", codeCol = mi.Columns.ElementAtOrDefault(1) ?? "CODE", nameCol = mi.Columns.ElementAtOrDefault(2) ?? codeCol;
+        var ctx = new Ctx(row, items, m => ScopeColumns(m, row));
+        using var con = Open(row); await con.OpenAsync(c.RequestAborted);
+        using var cmd = con.CreateCommand(); cmd.BindByName = true;
+        cmd.CommandText = $"SELECT TRIM({codeCol}), TRIM({nameCol}) FROM {ctx.Table(mi)} " +
+                          $"WHERE UPPER(REPLACE(REPLACE(REPLACE(TRIM({devCol}), ' ', ''), '-', ''), ':', '')) = :dev{ctx.ScopeSql(mi)}";
+        cmd.Parameters.Add("dev", OracleDbType.Varchar2).Value = new string(device.Where(ch => ch is not (' ' or '-' or ':')).ToArray()).ToUpperInvariant();
+        ctx.BindScope(cmd, mi);
+        using var rd = await cmd.ExecuteReaderAsync(c.RequestAborted);
+        if (!await rd.ReadAsync(c.RequestAborted))
+        {
+            log.LogWarning("API 2 token refused for control {Id}: device {Device} not in {Table}", config.CtrlId, device, mi.Table);
+            var where = row.Mode == AppMode.MVC ? $"{row.Loca} / {row.Unit}" : row.Loca;
+            return (Results.Json(new { success = false, reason = "device-not-registered", deviceId = device,
+                message = $"This phone is not registered for {where}. Give its device id ({device}) to the office to enter in the machine master." }, statusCode: 403), null);
+        }
+        return (null, new { code = rd.IsDBNull(0) ? null : rd.GetString(0), name = rd.IsDBNull(1) ? null : rd.GetString(1) });
+    }
+    catch (Exception ex) when (ex is not OperationCanceledException)
+    {
+        log.LogError(ex, "Machine check failed for control {Id}", config.CtrlId);
+        return (Results.Json(new { success = false, message = "The phone could not be checked against the machine master." }, statusCode: 503), null);
+    }
+}
+
+app.MapPost("/mobile/v1/auth/token", async (HttpContext c) =>
+{
+    if (KeyRefused(c, "token") is { } k) return k;
+    var blob = c.Request.Headers["x-signin-token"].ToString().Trim();
+    var (config, problem) = signIn.Open(blob);
+    if (config == null)
+        return Results.Json(new { success = false, reason = problem == "expired" ? "token-expired" : "token-invalid", message = problem == "expired"
+            ? "The sign-in token has expired. Sign in to API 1 again." : "Send appConfig.auth.token from API 1 in header x-signin-token." }, statusCode: 401);
+    var (refused, machine) = await MachineCheck(c, config, blob);
+    if (refused != null) return refused;
+    var token = sealer.Seal(config);   // same company details and expiry as the sign-in token; Iat = the API 1 sign-in time
+    log.LogInformation("API 2 token issued for control {Id}", config.CtrlId);
+    return Results.Json(new { success = true, token, tokenExpires = DateTimeOffset.FromUnixTimeSeconds(config.Exp),
+        signInRequiredBy = Api2Tokens.SignInRequiredBy(config, signInMaxDays), machine });
+}).WithSummary("Get API 2's access token with the API 2 key and API 1's sign-in token");
+
+// POST /mobile/v1/auth/refresh   headers: x-api-key, x-device-id, Authorization: Bearer <API 2 token, may already be expired>
+// Gives a new API 2 token for another DataApi__TokenHours (24) WITHOUT API 1, as long as: the key is right, the token is genuine,
+// the phone is still in the machine master, the company's validity date has not passed, and the phone signed in to API 1 within the
+// last DataApi__SignInMaxDays (30). Otherwise 401 signin-required / company-expired: the app signs in to API 1 again.
+app.MapPost("/mobile/v1/auth/refresh", async (HttpContext c) =>
+{
+    if (KeyRefused(c, "refresh") is { } k) return k;
+    var auth = c.Request.Headers.Authorization.ToString();
+    var blob = auth.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase) ? auth[7..].Trim() : "";
+    var (config, _) = sealer.Open(blob, allowExpired: true);
+    if (config == null)
+        return Results.Json(new { success = false, reason = "token-invalid", message = "Send the current API 2 token as Authorization: Bearer <token>." }, statusCode: 401);
+    var now = DateTimeOffset.UtcNow;
+    if (Api2Tokens.RefreshRefused(config, now, signInMaxDays) is { } why)
+        return Results.Json(new { success = false, reason = why, message = why == "company-expired"
+            ? "The company's mobile access has ended. Sign in to API 1 again." : $"Sign in to API 1 again (required every {signInMaxDays} days)." }, statusCode: 401);
+    var (refused, machine) = await MachineCheck(c, config, blob);
+    if (refused != null) return refused;
+    var next = new ClientConfig
+    {
+        CtrlId = config.CtrlId, Company = config.Company, Mode = config.Mode, Loca = config.Loca, Unit = config.Unit, MainUnit = config.MainUnit,
+        DocYear = config.DocYear, Schema = config.Schema, ValidFrom = config.ValidFrom, ValidTo = config.ValidTo,
+        Iat = config.Iat,   // unchanged: the 30-day count runs from the last API 1 sign-in
+        Exp = Api2Tokens.NextExpiry(config, now, tokenHours, signInMaxDays).ToUnixTimeSeconds()
+    };
+    log.LogInformation("API 2 token refreshed for control {Id}", config.CtrlId);
+    return Results.Json(new { success = true, token = sealer.Seal(next), tokenExpires = DateTimeOffset.FromUnixTimeSeconds(next.Exp),
+        signInRequiredBy = Api2Tokens.SignInRequiredBy(next, signInMaxDays), machine });
+}).WithSummary("Renew API 2's token without API 1 (phone still registered, signed in to API 1 within 30 days)");
 
 static (ControlRow Row, List<MasterItem> Items) Cx(HttpContext c) => ((ControlRow)c.Items["row"]!, (List<MasterItem>)c.Items["items"]!);
 
@@ -123,7 +248,7 @@ v1.MapGet("/masters/{key}", async (HttpContext c, string key, CancellationToken 
             using var lc = con.CreateCommand(); lc.BindByName = true; lc.CommandText = chk.Sql; Bind(lc, chk.Binds);
             if (Convert.ToInt32(await lc.ExecuteScalarAsync(ct)) == 0) return Results.Json(new { success = false, message = "Master not available for this unit." }, statusCode: 404);
         }
-        var q = MasterQuery.BuildSelect(item, row);
+        var q = MasterQuery.BuildSelect(item, row, ((Ctx)c.Items["ctx"]!).Columns(item));
         using var cmd = con.CreateCommand(); cmd.BindByName = true; cmd.CommandText = q.Sql; Bind(cmd, q.Binds);
         using var rd = await cmd.ExecuteReaderAsync(ct);
         var rows = new List<Dictionary<string, object?>>();
@@ -153,11 +278,11 @@ v1.MapPut("/masters/{key}/{id}", async (HttpContext c, string key, string id, Js
     if (value != null && value.Length > item.UpdateMaxLength) return Results.Json(new { success = false, message = "Value too long." }, statusCode: 400);
     using var con = Open(row); await con.OpenAsync(ct);
     using var cmd = con.CreateCommand(); cmd.BindByName = true;
-    cmd.CommandText = $"UPDATE {MasterQuery.Schema(item, row)}.{item.Table} SET {item.UpdateColumn} = :val WHERE {item.UpdateKeyColumn} = :id" + (item.UnitFilter ? " AND LOCA = :loca AND UNIT = :unit" : "") + (item.UnitFilter && item.DocYearFilter ? " AND DOC_YEAR = :docyear" : "");
+    var ctxU = (Ctx)c.Items["ctx"]!;
+    cmd.CommandText = $"UPDATE {MasterQuery.Schema(item, row)}.{item.Table} SET {item.UpdateColumn} = :val WHERE {item.UpdateKeyColumn} = :id" + ctxU.ScopeSql(item);
     cmd.Parameters.Add("val", OracleDbType.Varchar2).Value = string.IsNullOrEmpty(value) ? DBNull.Value : value;
     cmd.Parameters.Add("id", OracleDbType.Varchar2).Value = id;
-    if (item.UnitFilter) { cmd.Parameters.Add("loca", OracleDbType.Varchar2).Value = row.Loca; cmd.Parameters.Add("unit", OracleDbType.Varchar2).Value = row.Unit; }
-    if (item.UnitFilter && item.DocYearFilter) cmd.Parameters.Add("docyear", OracleDbType.Varchar2).Value = row.EffectiveDocYear;
+    ctxU.BindScope(cmd, item);
     var n =await cmd.ExecuteNonQueryAsync(ct);
     return n == 1 ? Results.Json(new { success = true }) : Results.Json(new { success = false, message = "No such record." }, statusCode: 404);
 });
@@ -194,9 +319,9 @@ v1.MapPost("/upload/{key}", async (HttpContext c, string key, JsonNode body, Can
             }
         }
         if (cols.Count == 0) { cmd.Dispose(); continue; }
-        if (item.UnitFilter) { cols.Add("LOCA"); cols.Add("UNIT"); cmd.Parameters.Add("loca", OracleDbType.Varchar2).Value = row.Loca; cmd.Parameters.Add("unit", OracleDbType.Varchar2).Value = row.Unit; }
-        if (item.UnitFilter && item.DocYearFilter) { cols.Add("DOC_YEAR"); cmd.Parameters.Add("docyear", OracleDbType.Varchar2).Value = row.EffectiveDocYear; }
-        cmd.CommandText = $"INSERT INTO {MasterQuery.Schema(item, row)}.{item.Table} ({string.Join(", ", cols)}) VALUES ({string.Join(", ", cols.Select((cn, i) => cn is "LOCA" or "UNIT" or "DOC_YEAR" ? ":" + cn.Replace("_", "").ToLowerInvariant() : ":p" + i))})";
+        var vals = cols.Select((_, i) => ":p" + i).ToList();
+        ((Ctx)c.Items["ctx"]!).AddScopeColumns(cmd, item, cols, vals);   // the company's LOCA / UNIT / DOC_YEAR, never the phone's
+        cmd.CommandText = $"INSERT INTO {MasterQuery.Schema(item, row)}.{item.Table} ({string.Join(", ", cols)}) VALUES ({string.Join(", ", vals)})";
         try { await cmd.ExecuteNonQueryAsync(ct); inserted++; }
         catch (OracleException ex) when (ex.Number == 1) { skipped++; }
         catch (OracleException ex) { errors.Add($"row {n + 1}: ORA-{ex.Number:00000}"); log.LogWarning("Upload {Key} row {N}: ORA-{Code}", key, n + 1, ex.Number); }

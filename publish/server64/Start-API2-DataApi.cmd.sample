@@ -1,5 +1,5 @@
 @echo off
-rem API 2 (Mobile.DataApi) on the 64 server, port 92. Copy this file to Start-API2-DataApi.cmd and fill in the values.
+rem API 2 (Mobile.DataApi) on the 64 server, port 94 (= HOSTED_PORT in MOBILE_CONTROL). Copy this file to Start-API2-DataApi.cmd and fill in the values.
 rem PRIVATE once filled in: it holds the config key and the client's database login - never commit it.
 rem The phone only carries the access token from API 1; the database login stays on this server.
 set DataApi__ConfigKey=<the same text as Gateway__ConfigKey on API 1>
@@ -10,5 +10,5 @@ rem set DataApi__DbHost=localhost
 rem set DataApi__DbPort=1521
 set DataApi__EnableSwagger=false
 cd /d "%~dp0DataApi"
-.\Mobile.DataApi.exe --urls http://0.0.0.0:92
+.\Mobile.DataApi.exe --urls http://0.0.0.0:94
 pause

@@ -51,10 +51,37 @@ public class CoreTests
         var noDoc = Item(true); Assert.DoesNotContain("DOC_YEAR", MasterQuery.BuildSelect(noDoc, Mvc()).Sql);
     }
 
-    [Fact] public void Vb_never_filters_by_doc_year()
+    [Fact] public void Vb_doc_year_needs_the_loca_filter_switched_on()
     {
-        var m = Item(false); m.DocYearFilter = true;     // DocYear only applies together with the unit filter
+        var m = Item(false); m.DocYearFilter = true;     // DocYear only applies together with the LOCA (unit) filter
         Assert.DoesNotContain("DOC_YEAR", MasterQuery.BuildSelect(m, Vb()).Sql);
+    }
+
+    [Fact] public void Vb_filters_by_loca_and_doc_year_but_never_unit()
+    {
+        var m = Item(true); m.DocYearFilter = true;
+        var q = MasterQuery.BuildSelect(m, Vb());        // columns not checked -> both conditions
+        Assert.Contains("LOCA = :loca AND DOC_YEAR = :docyear", q.Sql);
+        Assert.DoesNotContain("UNIT", q.Sql);
+        Assert.Equal("BTL", q.Binds["loca"]); Assert.Equal("2027", q.Binds["docyear"]);   // year from PAY_BATE_NOR2027
+    }
+
+    [Fact] public void Vb_skips_a_filter_column_the_table_does_not_have()
+    {
+        var m = Item(true); m.DocYearFilter = true;
+        var q = MasterQuery.BuildSelect(m, Vb(), new HashSet<string> { "LOCA", "UNIT" });   // no DOC_YEAR column in this VB table
+        Assert.Contains("LOCA = :loca", q.Sql); Assert.DoesNotContain("DOC_YEAR", q.Sql);
+        var none = MasterQuery.BuildSelect(m, Vb(), new HashSet<string>());                 // neither column -> unfiltered
+        Assert.DoesNotContain("LOCA", none.Sql);
+    }
+
+    [Fact] public void Mvc_is_strict_about_its_filter_columns_and_vb_needs_loca()
+    {
+        var m = Item(true); m.DocYearFilter = true;
+        var q = MasterQuery.BuildSelect(m, Mvc(), new HashSet<string>());   // MVC never drops a condition, even if the column list says so
+        Assert.Contains("LOCA = :loca AND UNIT = :unit AND DOC_YEAR = :docyear", q.Sql);
+        var noLoca = Vb(); noLoca.Loca = null;
+        Assert.Throws<InvalidOperationException>(() => MasterQuery.BuildSelect(Item(true), noLoca));
     }
 
     [Fact] public void Options_are_parsed_from_the_options_column()
@@ -94,6 +121,45 @@ public class CoreTests
         var known = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "N1", "E1", "O1", "C1", "B" };
         var bad = ImportEyeParser.UnknownHaziraCodes(new[] { c1, zz, none }, known);
         Assert.Equal(2, Assert.Single(bad).Row);   // only ZZ; C1 accepted, row without a code not checked
+    }
+
+    [Fact] public void Device_key_matches_with_or_without_spaces_and_case()
+    {
+        Assert.True(ControlRepository.SameDevice("E10F 575B DB09 7DEA", "e10f575bdb097dea"));
+        Assert.True(ControlRepository.SameDevice("E10F 575B DB09 7DEA", "E10F-575B-DB09-7DEA"));
+        Assert.False(ControlRepository.SameDevice("E10F 575B DB09 7DEA", "E10F 575B DB09 7DEB"));
+        Assert.False(ControlRepository.SameDevice(null, "E10F"));
+        Assert.False(ControlRepository.SameDevice("E10F", " "));
+    }
+
+    [Fact] public void Blank_phone_id_lets_every_company_phone_sign_in_filled_one_only_that_phone()
+    {
+        Assert.True(ControlRepository.DeviceAllowed(new ControlRow { PhoneId = null }, "ANY-PHONE-1"));
+        Assert.True(ControlRepository.DeviceAllowed(new ControlRow { PhoneId = "E10F 575B DB09 7DEA" }, "e10f575bdb097dea"));
+        Assert.False(ControlRepository.DeviceAllowed(new ControlRow { PhoneId = "E10F 575B DB09 7DEA" }, "OTHER"));
+    }
+
+    [Fact] public void Api2_refresh_lasts_24h_but_never_past_validity_or_the_30_day_sign_in()
+    {
+        var signIn = new DateTimeOffset(2026, 11, 30, 10, 0, 0, TimeSpan.Zero);
+        var c = new ClientConfig { CtrlId = 3, Iat = signIn.ToUnixTimeSeconds(), ValidTo = new DateTime(2027, 3, 31) };
+        Assert.Null(Api2Tokens.RefreshRefused(c, signIn.AddDays(29), 30));                       // within 30 days: may refresh
+        Assert.Equal("signin-required", Api2Tokens.RefreshRefused(c, signIn.AddDays(30), 30));    // day 30: back to API 1
+        Assert.Equal(signIn.AddDays(5).AddHours(24), Api2Tokens.NextExpiry(c, signIn.AddDays(5), 24, 30));
+        Assert.Equal(signIn.AddDays(30), Api2Tokens.NextExpiry(c, signIn.AddDays(29).AddHours(12), 24, 30));   // capped at the sign-in deadline
+        var ending = new ClientConfig { Iat = signIn.ToUnixTimeSeconds(), ValidTo = new DateTime(2026, 12, 1) };
+        var end = new DateTimeOffset(new DateTime(2026, 12, 2));
+        Assert.Equal(end, Api2Tokens.NextExpiry(ending, end.AddHours(-3), 24, 30));                // capped at the validity end
+        Assert.Equal("company-expired", Api2Tokens.RefreshRefused(ending, end.AddMinutes(1), 30));
+    }
+
+    [Fact] public void Expired_api2_token_can_be_opened_for_refresh_only_when_asked()
+    {
+        var s = new ConfigSealer(K1, ConfigSealer.Api2Access);
+        var old = s.Seal(Cfg(DateTimeOffset.UtcNow.AddHours(-2)));
+        Assert.Equal("expired", s.Open(old).Problem);
+        Assert.NotNull(s.Open(old, allowExpired: true).Config);
+        Assert.Equal("invalid", s.Open(old[..^3] + "AAA", allowExpired: true).Problem);   // still must be genuine
     }
 
     static ControlRow Good() => new()
@@ -150,7 +216,7 @@ public class CoreTests
         c = GoodCfg(); c.AppMode = "MVC"; c.DocYearFilter = true; c.UnitFilter = false; Assert.Contains(ConfigValidator.Validate(c).Errors, x => x.Contains("year filter"));
         c = GoodCfg(); c.Aliases = "SECRETCOPY=USER_PASSWORD"; Assert.Contains(ConfigValidator.Validate(c).Errors, x => x.Contains("credential"));
         c = GoodCfg(); c.Aliases = "PASSWORD=REMARKS"; Assert.Empty(ConfigValidator.Validate(c).Errors);   // the intended user-login alias is allowed
-        c = GoodCfg(); c.UnitFilter = true; Assert.Contains(ConfigValidator.Validate(c).Warnings, x => x.Contains("MVC only"));
+        c = GoodCfg(); c.UnitFilter = true; Assert.Contains(ConfigValidator.Validate(c).Warnings, x => x.Contains("VB: the LOCA filter"));
     }
 
     const string K1 = "config-key-one-0123456789-abcdefghij-XYZ";
@@ -185,6 +251,18 @@ public class CoreTests
         Assert.Equal("invalid", s.Open("c2.garbage").Problem); Assert.Equal("invalid", s.Open(null).Problem); Assert.Equal("invalid", s.Open("token-from-old-design").Problem);
         Assert.Equal("expired", s.Open(s.Seal(Cfg(DateTimeOffset.UtcNow.AddMinutes(-1)))).Problem);
         Assert.Throws<InvalidOperationException>(() => new ConfigSealer("too short"));
+    }
+
+    [Fact] public void Api1_sign_in_token_and_api2_access_token_cannot_stand_in_for_each_other()
+    {
+        var signIn = new ConfigSealer(K1, ConfigSealer.SignIn); var access = new ConfigSealer(K1, ConfigSealer.Api2Access);
+        var c = Cfg(DateTimeOffset.UtcNow.AddHours(12));
+        var a1 = signIn.Seal(c); var a2 = access.Seal(c);
+        Assert.StartsWith("c3.", a1); Assert.StartsWith("a2.", a2);
+        Assert.Equal("invalid", access.Open(a1).Problem);                  // API 1's token is not accepted where API 2's is needed
+        Assert.Equal("invalid", signIn.Open(a2).Problem);
+        Assert.Equal("invalid", access.Open("a2." + a1[3..]).Problem);     // relabelling the prefix does not help: different purpose
+        Assert.Equal(c.CtrlId, access.Open(a2).Config!.CtrlId);
     }
 
     [Fact] public void Db_password_box_roundtrip_and_wrong_key()

@@ -50,7 +50,7 @@ public static class ImportEyeApi
             if (ctx.Item("hazira-type") is { Op: OpType.Read } ht && rows.Any(r => r.ContainsKey("HAZIRA_CODE")))
             {
                 // hazira_code must be one of this customer's Hazira Types (same rows the app downloads: LOCA / UNIT / DOC_YEAR in MVC)
-                var q = MasterQuery.BuildSelect(ht, ctx.Row);
+                var q = MasterQuery.BuildSelect(ht, ctx.Row, ctx.Columns(ht));
                 using var hc = con.CreateCommand(); hc.BindByName = true; hc.CommandText = q.Sql;
                 foreach (var (k, v) in q.Binds) hc.Parameters.Add(k, OracleDbType.Varchar2).Value = v ?? DBNull.Value;
                 var known = new HashSet<string>(StringComparer.OrdinalIgnoreCase); var readable = true;

@@ -1,16 +1,27 @@
 DEPLOYING THE NEW APIs ON THE 64 SERVER (103.234.116.64)
 =========================================================
-The old mobile API stays on port 90 and is NOT touched.
-  API 1 (Mobile.Gateway)  ->  port 91   http://103.234.116.64:91/
-  API 2 (Mobile.DataApi)  ->  port 92   http://103.234.116.64:92/   (this is the address saved in MOBILE_CONTROL for the companies)
+  API 1 (Mobile.Gateway)  ->  port 93   http://103.234.116.64:93/   (the app calls this first)
+  API 2 (Mobile.DataApi)  ->  port 94   http://103.234.116.64:94/   (MOBILE_CONTROL.HOSTED_PORT = 94 for the companies on this server)
+Port 90 (the old mobile API) and port 92 (the ClassicTaskManagment IIS site) are NOT touched.
 
 1. Install the .NET 8 ASP.NET Core Runtime (Hosting Bundle) on the server if it is not there:  dotnet --list-runtimes  must show Microsoft.AspNetCore.App 8.x
-2. Copy this whole folder (Gateway, DataApi, the two .cmd files) to the server, e.g. C:\ClassicMobileV2\
-3. Open the firewall for the two ports (run as Administrator):
-     netsh advfirewall firewall add rule name="ClassicMobile API 1" dir=in action=allow protocol=TCP localport=91
-     netsh advfirewall firewall add rule name="ClassicMobile API 2" dir=in action=allow protocol=TCP localport=92
-   (also open them in the router / cloud firewall if the phones come from outside)
-4. Double-click Start-API1-Gateway.cmd and Start-API2-DataApi.cmd. Each opens a window; closing it stops that API.
-5. Check from any PC:   http://103.234.116.64:91/health   and   http://103.234.116.64:92/health   -> {"status":"ok",...}
-6. For a permanent setup run each as a Windows service (e.g. NSSM) or an IIS site, with the same environment variables as in the .cmd files.
+2. Publish both programs into this folder (Gateway\, DataApi\) and fill in Start-API1-Gateway.cmd / Start-API2-DataApi.cmd from the .sample files.
+3. Copy this whole folder to the server, to a folder FTP cannot reach, e.g. C:\ClassicMobileV2\
+4. Right-click Install-Services.cmd -> Run as administrator. It installs both as Windows services (auto start, restart on failure),
+   opens ports 93 and 94 in the Windows firewall and checks /health. They run as services, not in IIS.
+5. Open 93 and 94 in the router / cloud firewall too if the phones come from outside.
+6. Check from any PC:   http://103.234.116.64:93/health   and   http://103.234.116.64:94/health   -> {"status":"ok",...}
 7. The two .cmd files contain the database password and keys: keep them on the server only.
+
+HOSTING IN IIS INSTEAD (sites + application pools visible in IIS Manager)
+-------------------------------------------------------------------------
+  Use this INSTEAD of Install-Services.cmd. It removes the two Windows services and hosts the same programs in IIS:
+    Sites:             ClassicMobileV2_API1 (port 93)   ClassicMobileV2_API2 (port 94)
+    Application Pools: ClassicMobileV2_API1             ClassicMobileV2_API2   (No Managed Code, always running)
+  1. IIS needs the ASP.NET Core Hosting Bundle ("IIS AspNetCore Module V2" - already installed on the 64 server).
+     If it is ever missing: install "ASP.NET Core Runtime 8.0.x - Windows Hosting Bundle" from https://dotnet.microsoft.com/download/dotnet/8.0, then run  iisreset
+  2. Right-click Install-IIS.cmd -> Run as administrator. Both should end with "RUNNING in IIS".
+     (It writes the settings from the two Start-*.cmd files into Gateway\web.config and DataApi\web.config - keep the folder private.)
+  3. Check http://103.234.116.64:93/health and http://103.234.116.64:94/health again.
+  From then on stop / start / restart them in IIS Manager, not in services.msc.
+  Trial run without changing anything:  powershell -ExecutionPolicy Bypass -File Install-IIS.ps1 -DryRun

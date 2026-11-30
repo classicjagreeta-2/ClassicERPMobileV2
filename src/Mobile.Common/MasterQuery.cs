@@ -32,7 +32,30 @@ public static class MasterQuery
         }
     }
 
-    public static BuiltQuery BuildSelect(MasterItem m, ControlRow c)
+    // The LOCA / UNIT / DOC_YEAR conditions of one item for this company; values always come from the control row, never from the phone.
+    //   item's UNIT_FILTER off -> none.
+    //   MVC (UNIT filled): LOCA + UNIT (+ DOC_YEAR when DOC_YEAR_FILTER) - strict: a missing column is a configuration error.
+    //   VB  (UNIT blank) : LOCA       (+ DOC_YEAR when DOC_YEAR_FILTER) - only the columns the table has (tableColumns), so a VB schema
+    //                      without DOC_YEAR still works (its year is the schema itself).
+    public static List<(string Column, string Bind, string Value)> Scope(MasterItem m, ControlRow c, ISet<string>? tableColumns = null)
+    {
+        var s = new List<(string, string, string)>();
+        if (!m.UnitFilter) return s;
+        var mvc = c.Mode == AppMode.MVC;
+        if (string.IsNullOrWhiteSpace(c.Loca) || (mvc && string.IsNullOrWhiteSpace(c.Unit)))
+            throw new InvalidOperationException(m.ItemKey + (mvc ? " needs LOCA and UNIT" : " needs LOCA") + " on the control row");
+        bool Has(string col) => mvc || tableColumns == null || tableColumns.Contains(col);
+        if (Has("LOCA")) s.Add(("LOCA", "loca", c.Loca!.Trim()));
+        if (mvc) s.Add(("UNIT", "unit", c.Unit!.Trim()));
+        if (m.DocYearFilter && Has("DOC_YEAR"))
+        {
+            if (string.IsNullOrWhiteSpace(c.EffectiveDocYear)) throw new InvalidOperationException(m.ItemKey + " needs DOC_YEAR on the control row");
+            s.Add(("DOC_YEAR", "docyear", c.EffectiveDocYear!));
+        }
+        return s;
+    }
+
+    public static BuiltQuery BuildSelect(MasterItem m, ControlRow c, ISet<string>? tableColumns = null)
     {
         Validate(m, c);
         if (m.Op != OpType.Read) throw new InvalidOperationException(m.ItemKey + " is not a READ item");
@@ -47,19 +70,7 @@ public static class MasterQuery
             for (var i = 0; i < m.FilterValues.Count; i++) { names.Add("UPPER(:f" + i + ")"); binds["f" + i] = m.FilterValues[i]; }
             where.Add($"UPPER(TRIM({m.FilterColumn})) IN ({string.Join(", ", names)})");
         }
-        if (m.UnitFilter)   // MVC app: every master is limited to the client's LOCA and UNIT
-        {
-            if (string.IsNullOrWhiteSpace(c.Loca) || string.IsNullOrWhiteSpace(c.Unit))
-                throw new InvalidOperationException(m.ItemKey + " needs LOCA and UNIT on the control row");
-            where.Add("LOCA = :loca AND UNIT = :unit");
-            binds["loca"] = c.Loca; binds["unit"] = c.Unit;
-            if (m.DocYearFilter)
-            {
-                if (string.IsNullOrWhiteSpace(c.EffectiveDocYear)) throw new InvalidOperationException(m.ItemKey + " needs DOC_YEAR on the control row");
-                where.Add("DOC_YEAR = :docyear");
-                binds["docyear"] = c.EffectiveDocYear;
-            }
-        }
+        foreach (var (col, bind, val) in Scope(m, c, tableColumns)) { where.Add($"{col} = :{bind}"); binds[bind] = val; }   // MVC: LOCA+UNIT(+year); VB: LOCA(+year)
         if (where.Count > 0) sql += " WHERE " + string.Join(" AND ", where);
         return new BuiltQuery(sql, binds);
     }

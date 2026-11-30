@@ -19,6 +19,8 @@ public class ControlRow
     public string DatabaseName { get; set; } = "";
     public string SchemaName { get; set; } = "";
     public string? PhoneId { get; set; }
+    // the API key of the API 2 server this company uses (= DataApi__ApiKey there); API 1 sends it to the app in appConfig.api2.apiKey
+    public string? Api2Key { get; set; }
     // the client's database login: DbUser and the encrypted password are stored in MOBILE_CONTROL (DbHost blank = IpAddress);
     // DbPassword (clear) only ever exists in memory: API 1 puts it in the sealed config, API 2 reads it from there
     public string? DbUser { get; set; }
@@ -60,8 +62,8 @@ public class MasterItem
     public Dictionary<string, string> Aliases { get; set; } = new();   // output name -> source column
     public string? FilterColumn { get; set; }
     public List<string> FilterValues { get; set; } = new();
-    public bool UnitFilter { get; set; }                // MVC: LOCA = :loca AND UNIT = :unit
-    public bool DocYearFilter { get; set; }             // MVC: also DOC_YEAR = :docyear (only tables that have the column)
+    public bool UnitFilter { get; set; }                // MVC: LOCA = :loca AND UNIT = :unit;  VB: LOCA = :loca (where the table has LOCA)
+    public bool DocYearFilter { get; set; }             // + DOC_YEAR = :docyear (MVC: always; VB: where the table has DOC_YEAR)
     public bool RequireListing { get; set; }
     public bool AllowClients { get; set; } = true;
     public string? UpdateKeyColumn { get; set; }
