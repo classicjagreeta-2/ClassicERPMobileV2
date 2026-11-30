@@ -105,6 +105,8 @@ app.MapPost("/gateway/v1/provision", async (HttpContext c, CancellationToken ct)
             endpoints = new
             {
                 token = "/mobile/v1/auth/token",
+                // renews API 2's token without API 1 (headers x-api-key, x-device-id, Authorization: Bearer <current, even expired, API 2 token>)
+                refresh = "/mobile/v1/auth/refresh",
                 plan = "/mobile/v1/plan",
                 masters = "/mobile/v1/masters/{key}",
                 updateMaster = "/mobile/v1/masters/{key}/{id}",
