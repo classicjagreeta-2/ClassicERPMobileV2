@@ -127,7 +127,7 @@ v1.AddEndpointFilter(async (ctx, next) =>
         log.LogError(ex, "Could not read the master setup of control {Id} from its database", config.CtrlId);
         return Results.Json(new { success = false, message = "This company's database could not be reached, or its MOBILE_MASTER_CONFIG table is missing." }, statusCode: 503);
     }
-    http.Items["row"] = row; http.Items["items"] = items;
+    http.Items["row"] = row; http.Items["items"] = items; http.Items["tokenUser"] = config.AppUser;
     http.Items["ctx"] = new Ctx(row, items, m => ScopeColumns(m, row));
     return await next(ctx);
 });
@@ -188,6 +188,24 @@ async Task<(IResult? Refused, object? Machine)> MachineCheck(HttpContext c, Clie
     }
 }
 
+// the customer-end user check for the token and refresh calls: header x-app-user (or the user already sealed in the token) must be in the
+// company's user-login table and have a row in its user-schema-link. (null, null) = the company has no such items: go ahead as before.
+async Task<(IResult? Refused, string? User)> UserCheck(HttpContext c, ClientConfig config, string blob, string? tokenUser)
+{
+    var (bad, user) = UserGateApi.Pick(c, tokenUser);
+    if (bad != null) return (bad, null);
+    try
+    {
+        var (row, items) = await Load(config, blob, c.RequestAborted);
+        return await UserGateApi.Check(user, new Ctx(row, items, m => ScopeColumns(m, row)), Open, log, c.RequestAborted);
+    }
+    catch (Exception ex) when (ex is not OperationCanceledException)
+    {
+        log.LogError(ex, "User check could not start for control {Id}", config.CtrlId);
+        return (Results.Json(new { success = false, reason = "user-check-failed", message = "The user could not be checked at the customer's database." }, statusCode: 503), null);
+    }
+}
+
 app.MapPost("/mobile/v1/auth/token", async (HttpContext c) =>
 {
     if (KeyRefused(c, "token") is { } k) return k;
@@ -198,10 +216,14 @@ app.MapPost("/mobile/v1/auth/token", async (HttpContext c) =>
             ? "The sign-in token has expired. Sign in to API 1 again." : "Send appConfig.auth.token from API 1 in header x-signin-token." }, statusCode: 401);
     var (refused, machine) = await MachineCheck(c, config, blob);
     if (refused != null) return refused;
+    // customer-end user check: valid in user-login, has access in user-schema-link (only for a company with those items active)
+    var (uRefused, appUser) = await UserCheck(c, config, blob, null);
+    if (uRefused != null) return uRefused;
+    config.AppUser = appUser;          // sealed into API 2's token: the later calls know the user was checked
     var token = sealer.Seal(config);   // same company details and expiry as the sign-in token; Iat = the API 1 sign-in time
     log.LogInformation("API 2 token issued for control {Id}", config.CtrlId);
     return Results.Json(new { success = true, token, tokenExpires = DateTimeOffset.FromUnixTimeSeconds(config.Exp),
-        signInRequiredBy = Api2Tokens.SignInRequiredBy(config, signInMaxDays), machine });
+        signInRequiredBy = Api2Tokens.SignInRequiredBy(config, signInMaxDays), machine, appUser });
 }).WithSummary("Get API 2's access token with the API 2 key and API 1's sign-in token");
 
 // POST /mobile/v1/auth/refresh   headers: x-api-key, x-device-id, Authorization: Bearer <API 2 token, may already be expired>
@@ -222,16 +244,19 @@ app.MapPost("/mobile/v1/auth/refresh", async (HttpContext c) =>
             ? "The company's mobile access has ended. Sign in to API 1 again." : $"Sign in to API 1 again (required every {signInMaxDays} days)." }, statusCode: 401);
     var (refused, machine) = await MachineCheck(c, config, blob);
     if (refused != null) return refused;
+    // the user is checked again: one removed from USER_JAG or from USER_SCHEMA_LINK since the last token is cut off here
+    var (uRefused, appUser) = await UserCheck(c, config, blob, config.AppUser);
+    if (uRefused != null) return uRefused;
     var next = new ClientConfig
     {
-        CtrlId = config.CtrlId, User = config.User, Company = config.Company, Mode = config.Mode, Loca = config.Loca, Unit = config.Unit, MainUnit = config.MainUnit,
+        CtrlId = config.CtrlId, User = config.User, AppUser = appUser, Company = config.Company, Mode = config.Mode, Loca = config.Loca, Unit = config.Unit, MainUnit = config.MainUnit,
         DocYear = config.DocYear, Schema = config.Schema, ValidFrom = config.ValidFrom, ValidTo = config.ValidTo,
         Iat = config.Iat,   // unchanged: the 30-day count runs from the last API 1 sign-in
         Exp = Api2Tokens.NextExpiry(config, now, tokenHours, signInMaxDays).ToUnixTimeSeconds()
     };
     log.LogInformation("API 2 token refreshed for control {Id}", config.CtrlId);
     return Results.Json(new { success = true, token = sealer.Seal(next), tokenExpires = DateTimeOffset.FromUnixTimeSeconds(next.Exp),
-        signInRequiredBy = Api2Tokens.SignInRequiredBy(next, signInMaxDays), machine });
+        signInRequiredBy = Api2Tokens.SignInRequiredBy(next, signInMaxDays), machine, appUser });
 }).WithSummary("Renew API 2's token without API 1 (phone still registered, signed in to API 1 within 30 days)");
 
 static (ControlRow Row, List<MasterItem> Items) Cx(HttpContext c) => ((ControlRow)c.Items["row"]!, (List<MasterItem>)c.Items["items"]!);

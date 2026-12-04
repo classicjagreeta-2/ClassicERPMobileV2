@@ -6,21 +6,26 @@ namespace Mobile.DataApi;
 // Face, consent and attendance calls need header x-app-user (the ERP user signed in on the phone); this shows it as an input field in Swagger.
 public class AppUserHeader : IOperationFilter
 {
+    const string UserText = "The ERP user signed in on the phone (e.g. AYAN). Required when the company's user check is on (items user-login / user-schema-link): " +
+                            "the user must be in USER_JAG and have access in USER_SCHEMA_LINK. Leave empty when the check is off.";
+
     public void Apply(OpenApiOperation op, OperationFilterContext ctx)
     {
         var path = ctx.ApiDescription.RelativePath?.Trim('/') ?? "";
         if (path == "mobile/v1/auth/token")   // the token call: two header boxes, no Bearer needed
         {
             foreach (var (name, text, req) in new[] { ("x-api-key", "API 2 key (appConfig.api2.apiKey)", true), ("x-signin-token", "Sign-in token from API 1 (appConfig.auth.token)", true),
-                                                      ("x-device-id", "This phone's device id; must be in the machine master (M_MACHINE.PHONE_ID) for the company's LOCA / UNIT", false) })
+                                                      ("x-device-id", "This phone's device id; must be in the machine master (M_MACHINE.PHONE_ID) for the company's LOCA / UNIT", false),
+                                                      ("x-app-user", UserText, false) })
                 op.Parameters.Add(new OpenApiParameter { Name = name, In = ParameterLocation.Header, Required = req, Description = text, Schema = new OpenApiSchema { Type = "string" } });
             op.Security = new List<OpenApiSecurityRequirement>();
             return;
         }
         if (path == "mobile/v1/auth/refresh")   // the refresh call: Bearer = the current (or expired) API 2 token, plus key and device
         {
-            foreach (var (name, text) in new[] { ("x-api-key", "API 2 key (appConfig.api2.apiKey)"), ("x-device-id", "This phone's device id") })
-                op.Parameters.Add(new OpenApiParameter { Name = name, In = ParameterLocation.Header, Required = true, Description = text, Schema = new OpenApiSchema { Type = "string" } });
+            foreach (var (name, text, req) in new[] { ("x-api-key", "API 2 key (appConfig.api2.apiKey)", true), ("x-device-id", "This phone's device id", true),
+                                                      ("x-app-user", UserText + " Must be the same user as in the token.", false) })
+                op.Parameters.Add(new OpenApiParameter { Name = name, In = ParameterLocation.Header, Required = req, Description = text, Schema = new OpenApiSchema { Type = "string" } });
             return;
         }
         if (!(path.StartsWith("mobile/v1/face-") || path.StartsWith("mobile/v1/import-eye"))) return;

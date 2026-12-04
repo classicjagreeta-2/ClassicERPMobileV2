@@ -63,6 +63,11 @@ public static class Api
     public static async Task<(IResult? Error, string By)> AppUser(HttpContext http, Ctx ctx, Func<ControlRow, OracleConnection> open, CancellationToken ct)
     {
         var user = http.Request.Headers["x-app-user"].ToString().Trim();
+        // the user API 2 already checked (user-login + user-schema-link) when it issued this token: no second lookup, and the header cannot name someone else
+        if (http.Items["tokenUser"] is string tu && tu.Length > 0)
+            return user.Length > 0 && !user.Equals(tu, StringComparison.OrdinalIgnoreCase)
+                ? (Fail(403, "This token belongs to another user. Sign in again."), "")
+                : (null, tu);
         var login = ctx.Item("user-login");
         if (login == null || login.Columns.Count == 0)
         {

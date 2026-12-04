@@ -65,6 +65,29 @@ columns; `Gateway__DbPasswordKey` is no longer used.
    When `refreshAfter` is reached, or API 2 answers 401 with `reason: "token-expired"`, call API 1 again with the saved user name / password / API key,
    replace the file and retry. If API 1 refuses (401), the login was blocked or expired: delete the file and show the sign-in screen.
 
+## Many customers, one APK (device activation) - `sql\11_device_activation.sql`
+Every customer's APK carries the SAME app login / password / API key (`Gateway__AppUser`, `Gateway__AppPassword`, `Gateway__AppApiKey`). They only open the
+front gate of `/activate` and are not a secret. The customer and the phone are identified by:
+1. **Office** issues a one-time activation code for a customer: `POST /gateway/v1/admin/activation-code` (header `x-admin-key` = `Gateway__AdminKey`) `{"ctrlId":3,"hours":48}` -> `XXXXX-XXXXX`.
+2. **First time:** `POST /gateway/v1/activate` with `x-username`, `x-password`, `x-api-key` (the APK's), `x-device-id`, `x-activation-code` -> `appConfig` + `deviceSecret` (keep it in Keystore / Keychain).
+3. **About every 30 days / `refreshAfter`:** `POST /gateway/v1/renew` with `x-device-id`, `x-device-secret` -> new `appConfig`.
+4. **Reset:** `POST /gateway/v1/reset` (same headers) -> new `deviceSecret`, the old one stops. Lost phone / lost secret: the office issues a new code.
+5. **Block a phone:** `POST /gateway/v1/admin/device-status` `{"deviceId":"...","active":false}`; list: `GET /gateway/v1/admin/devices?ctrlId=3`. `MOBILE_CONTROL.MAX_DEVICES` caps the active phones of a customer.
+Wrong attempts are counted per phone + address (5 = locked 15 minutes), never per the shared login. Everything is logged in `MOBILE_AUDIT`.
+The older `/gateway/v1/provision` (one login per company) still works.
+Admin calls also need the caller's address in `Gateway__AdminAllowedIps` (empty = the server itself only). `Gateway__AppApiKeyPrevious` keeps the old app key working during a rotation.
+Full design and a line-by-line explanation: `docs\API1-Device-Activation-Design.md`.
+
+## Customer-end user check (API 2, `sql\12_enable_user_gate.sql`)
+After API 1 has accepted the phone, API 2 checks at the customer's database before it hands out its own token
+(`POST /mobile/v1/auth/token`, header `x-app-user` = the ERP user; again at every `/auth/refresh`):
+1. **`user-login`** item (USER_JAG): the user exists (and passes the role filter). Else `403 user-not-allowed`.
+2. **`user-schema-link`** item (USER_SCHEMA_LINK): the user has a link row for this company (module filter; LOCA / UNIT when `UNIT_FILTER = Y`; the
+   "may use" column when `OPTIONS = AllowColumn=API_ALLOW;AllowValues=1`). Else `403 no-schema-access`.
+Header missing -> `400 user-required`. The checked user is sealed into the token, so later calls (face, consent, attendance) use it without a second
+lookup, and the header cannot name someone else (`user-mismatch`). Switch it on per company with the items' ACTIVE flag; a company with them off
+behaves as before (MOBILE_CONTROL login only). The user's password is **not** checked here (the item never reads a password column).
+
 ## API 2 calls (all need `Authorization: Bearer <config>`)
 | Call | Item (MOBILE_MASTER_CONFIG) |
 |---|---|

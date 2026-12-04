@@ -73,6 +73,12 @@ public static class ConfigValidator
         foreach (var part in (r.Options ?? "").Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
             if (!part.Contains('=')) e.Add($"Option '{part}' must look like Name=Value.");
         if (r.DocYearFilter && !r.UnitFilter) e.Add("The year filter works together with the LOCA + UNIT filter: switch that on too.");
+        if (r.ItemKey == UserGate.SchemaLink)
+        {
+            foreach (var o in new[] { "UserColumn", "AllowColumn" })
+                if (item.Options.TryGetValue(o, out var ov) && !Ident.IsValid(ov)) e.Add($"Option {o} '{ov}' is not a valid Oracle name.");
+            if (item.Options.ContainsKey("AllowColumn") != item.Options.ContainsKey("AllowValues")) e.Add("AllowColumn and AllowValues go together: fill in both or neither.");
+        }
 
         if (r.AppMode == "VB" && r.UnitFilter) w.Add("VB: the LOCA filter (and the year filter, if on) applies only where the table has that column; UNIT is never used in VB.");
         if (r.OpType == "UPLOAD_INSERT" && r.ItemKey is "face-consent" or "face-recognition" or "import-eye")

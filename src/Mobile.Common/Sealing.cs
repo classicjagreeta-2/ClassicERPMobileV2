@@ -67,6 +67,9 @@ public class ClientConfig
     // the MOBILE_CONTROL login (USER_ID) that signed in to API 1. API 2 uses it as the signed-in user when the company has no
     // 'user-login' list. Null in tokens from API 1 builds before this field (older API 2 builds ignore it).
     public string? User { get; set; }
+    // the ERP user API 2 has checked at the customer's end (user-login / user-schema-link) when it issued this token. Set only by API 2
+    // (API 1's sign-in token never has it); null = the company has no ERP user check. API 2 re-checks it at every refresh.
+    public string? AppUser { get; set; }
     public long Iat { get; set; }
     public long Exp { get; set; }                      // unix seconds
 
