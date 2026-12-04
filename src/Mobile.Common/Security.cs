@@ -20,7 +20,8 @@ public static class Ident
     }
 }
 
-// PBKDF2 for passwords ("v1.<iterations>.<salt>.<hash>"), plain SHA-256 for API keys (32 random bytes, so no salt needed).
+// Passwords: stored as typed (older rows may still hold a PBKDF2 "v1.<iterations>.<salt>.<hash>", which is still accepted).
+// API keys: plain SHA-256 (32 random bytes, so no salt needed).
 public static class Hashing
 {
     const int Iterations = 120_000;
@@ -32,15 +33,14 @@ public static class Hashing
         return $"v1.{Iterations}.{Convert.ToBase64String(salt)}.{Convert.ToBase64String(h)}";
     }
 
+    // MOBILE_CONTROL.PASSWORD_HASH holds the password AS TYPED (MobileKeyManager stores it that way, and it can be set with SQL).
+    // A "v1.<iterations>.<salt>.<hash>" value from older builds is still accepted until the password is set again.
     public static bool VerifyPassword(string password, string? stored)
     {
-        // a missing hash still costs one PBKDF2 so timing does not tell whether the user has a password
-        var parts = (stored ?? "").Split('.');
+        if (string.IsNullOrEmpty(stored) || string.IsNullOrEmpty(password)) return false;
+        var parts = stored.Split('.');
         if (parts.Length != 4 || parts[0] != "v1" || !int.TryParse(parts[1], out var it) || it < 1000)
-        {
-            Rfc2898DeriveBytes.Pbkdf2(password, new byte[16], Iterations, HashAlgorithmName.SHA256, 32);
-            return false;
-        }
+            return CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(password), Encoding.UTF8.GetBytes(stored));   // exact, case matters
         var h = Rfc2898DeriveBytes.Pbkdf2(password, Convert.FromBase64String(parts[2]), it, HashAlgorithmName.SHA256, 32);
         return CryptographicOperations.FixedTimeEquals(h, Convert.FromBase64String(parts[3]));
     }

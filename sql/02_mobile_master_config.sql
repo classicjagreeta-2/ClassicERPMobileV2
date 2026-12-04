@@ -14,7 +14,7 @@ DECLARE n NUMBER; BEGIN
         ITEM_KEY        VARCHAR2(40)    NOT NULL,
         DESCRIPTION     VARCHAR2(100),
         OP_TYPE         VARCHAR2(15)    NOT NULL,
-        SCHEMA_SOURCE   VARCHAR2(10)    DEFAULT 'CLIENT' NOT NULL,
+        SCHEMA_SOURCE   VARCHAR2(30),
         TABLE_NAME      VARCHAR2(30)    NOT NULL,
         COLUMN_LIST     VARCHAR2(1000),
         ALIASES         VARCHAR2(200),
@@ -32,7 +32,6 @@ DECLARE n NUMBER; BEGIN
         CONSTRAINT FK_MOBCFG_CTRL FOREIGN KEY (CTRL_ID) REFERENCES MOBILE_CONTROL (CTRL_ID),
         CONSTRAINT CK_MOBCFG_MODE CHECK (APP_MODE IN ('VB','MVC')),
         CONSTRAINT CK_MOBCFG_OP   CHECK (OP_TYPE IN ('CONTROL','READ','UPLOAD_INSERT','UPDATE_COLUMN')),
-        CONSTRAINT CK_MOBCFG_SRC  CHECK (SCHEMA_SOURCE IN ('CLIENT','CLASSICNEW')),
         CONSTRAINT CK_MOBCFG_YN   CHECK (UNIT_FILTER IN ('Y','N') AND REQUIRE_LISTING IN ('Y','N') AND ALLOW_CLIENTS IN ('Y','N') AND ACTIVE IN ('Y','N'))
       )]';
     EXECUTE IMMEDIATE 'CREATE SEQUENCE SEQ_MOBILE_MASTER_CONFIG START WITH 1000 INCREMENT BY 1';
@@ -84,31 +83,31 @@ DECLARE
     ins(md,  10, 'control', 'Control table (schema / main unit)', 'CONTROL', 'CLASSICNEW',
         CASE WHEN md = 'MVC' THEN 'CLASSIC_CONTROL' ELSE 'WAGES_CONTROL' END, p_rem => 'resolved by API 1');
     ins(md,  20, 'user-schema-link', 'User module / company access', 'READ', 'CLASSICNEW', 'USER_SCHEMA_LINK',
-        'LOCA,UNIT,USER_ORA,MODULE_CODE,MODULE_NAME,API_ALLOW', p_fcol => 'MODULE_CODE', p_fval => 'GP');
+        'LOCA,UNIT,USER_ORA,MODULE_CODE,MODULE_NAME,API_ALLOW', p_fcol => 'MODULE_CODE', p_fval => 'GP', p_active => 'N');
     -- device-check: first column = user column, second = device column. A user registered on 2+ devices (or another device) may not sign in.
-    ins(md,  25, 'device-check', 'Device check (USER_JAG.PHONE_ID)', 'DEVICE_CHECK', 'CLASSICNEW', 'USER_JAG', 'USER_ORA,PHONE_ID');
+    ins(md,  25, 'device-check', 'Device check (USER_JAG.PHONE_ID)', 'DEVICE_CHECK', 'CLASSICNEW', 'USER_JAG', 'USER_ORA,PHONE_ID', p_active => 'N');
     ins(md,  30, 'user-login', 'User login (roles CL and SU)', 'READ', 'CLASSICNEW', 'USER_JAG', 'USER_ORA,USER_NAME,USER_ROLE',
-        'PASSWORD=REMARKS', 'USER_ROLE', 'CL,SU');
+        'PASSWORD=REMARKS', 'USER_ROLE', 'CL,SU', p_active => 'N');
     IF md = 'MVC' THEN
-      ins(md, 40, 'unit', 'Unit master', 'READ', 'CLIENT', 'M_MAST_UNIT', 'ID,LOCA,UNIT,CODE,DESCRIPTION,PTYPE', p_rem => 'defines the units of the company');
+      ins(md, 40, 'unit', 'Unit master', 'READ', NULL, 'M_MAST_UNIT', 'ID,LOCA,UNIT,CODE,DESCRIPTION,PTYPE', p_rem => 'defines the units of the company');
     END IF;
-    ins(md,  50, 'tea-estate',  'Tea Estate Master', 'READ', 'CLIENT', 'M_TEA_ESTATE', 'CODE,DESCN,PTYPE', p_unit => u, p_list => l);
-    ins(md,  60, 'hazira-type', 'Hazira Type', 'READ', 'CLIENT', 'M_HAZIRATYPE', 'CODE,DESCN,PTYPE,SCHEMA_TYPE', p_unit => u);
-    ins(md,  70, 'division',    'Division Master', 'READ', 'CLIENT', 'M_DVSN', 'CODE,DESCN,TEA_ESTATE,PTYPE', p_unit => u, p_list => l);
-    ins(md,  80, 'dek',         'Attendance Book / Dek Master', 'READ', 'CLIENT', 'M_DEK', 'CODE,DESCN,DVSN_CODE,PTYPE,LEG_CODE', p_unit => u, p_list => l);
-    ins(md,  90, 'sardar',      'Sardar Master', 'READ', 'CLIENT', 'M_SARDAR',   -- Excel says M_SARDR for VB, but the schema (and the old config) has M_SARDAR
+    ins(md,  50, 'tea-estate',  'Tea Estate Master', 'READ', NULL, 'M_TEA_ESTATE', 'CODE,DESCN,PTYPE', p_unit => u, p_list => l);
+    ins(md,  60, 'hazira-type', 'Hazira Type', 'READ', NULL, 'M_HAZIRATYPE', 'CODE,DESCN,PTYPE,SCHEMA_TYPE', p_unit => u);
+    ins(md,  70, 'division',    'Division Master', 'READ', NULL, 'M_DVSN', 'CODE,DESCN,TEA_ESTATE,PTYPE', p_unit => u, p_list => l);
+    ins(md,  80, 'dek',         'Attendance Book / Dek Master', 'READ', NULL, 'M_DEK', 'CODE,DESCN,DVSN_CODE,PTYPE,LEG_CODE', p_unit => u, p_list => l);
+    ins(md,  90, 'sardar',      'Sardar Master', 'READ', NULL, 'M_SARDAR',   -- Excel says M_SARDR for VB, but the schema (and the old config) has M_SARDAR
         'CODE,DESCN,DEK_CODE,DVSN_CODE,PTYPE', p_unit => u, p_list => l);
-    ins(md, 100, 'employee',    'Employee Master', 'READ', 'CLIENT', 'M_EMPL', 'EMPCD,LEG_CODE,NAME,DVSN_CODE,DEK_CODE,SARD_CODE,KMCD,ECD,PTYPE',
+    ins(md, 100, 'employee',    'Employee Master', 'READ', NULL, 'M_EMPL', 'EMPCD,LEG_CODE,NAME,DVSN_CODE,DEK_CODE,SARD_CODE,KMCD,ECD,PTYPE',
         p_fcol => 'ACTIVE_TAG', p_fval => 'Y', p_unit => u, p_list => l, p_clients => 'N', p_ukey => 'EMPCD', p_ucol => 'EMPCD_FACE_ID');
-    ins(md, 110, 'kamjari',     'JOB / Kamjari Master', 'READ', 'CLIENT', 'M_KAMJARI', 'KMCD,LEG_CODE,DESCN,KM_TYPE,T_BASED,T_UNIT,REQ_SEC,FG,PTYPE', p_unit => u, p_list => l);
-    ins(md, 120, 'section',     'Section Master', 'READ', 'CLIENT', 'M_SECT', 'CODE,DESCN,AREA,DVSN_CODE,PTYPE', p_unit => u, p_list => l);
-    ins(md, 130, 'leaf-type',   'Leaf Type', 'READ', 'CLIENT', 'M_ELPTYP', 'ELPCODE,LEG_CODE,CODE,DESCN,SRLNO,APP_TASK,CASH,PTYPE,TAG', p_unit => u);
-    ins(md, 140, 'moisture',    'Moisture / Tare Master', 'READ', 'CLIENT', 'M_MOISTURE',
+    ins(md, 110, 'kamjari',     'JOB / Kamjari Master', 'READ', NULL, 'M_KAMJARI', 'KMCD,LEG_CODE,DESCN,KM_TYPE,T_BASED,T_UNIT,REQ_SEC,FG,PTYPE', p_unit => u, p_list => l);
+    ins(md, 120, 'section',     'Section Master', 'READ', NULL, 'M_SECT', 'CODE,DESCN,AREA,DVSN_CODE,PTYPE', p_unit => u, p_list => l);
+    ins(md, 130, 'leaf-type',   'Leaf Type', 'READ', NULL, 'M_ELPTYP', 'ELPCODE,LEG_CODE,CODE,DESCN,SRLNO,APP_TASK,CASH,PTYPE,TAG', p_unit => u);
+    ins(md, 140, 'moisture',    'Moisture / Tare Master', 'READ', NULL, 'M_MOISTURE',
         'TEA_ESTATE,EFF_DATE,MOISTURE_PER,STD_DEDUCTION,TARE_WEIGHT,PRECISION,ROUND_OFF,NET_KG_ROFF,ROFF_TYPE,PROD_DEVICE,ATTN_FACE,SHOW_ACT_WEIGHT,BT_TOLERANCE', p_unit => u);
     -- face-consent / face-recognition / import-eye are served by dedicated calls (rules below), not the generic upload
-    ins(md, 200, 'face-consent',     'Face consent from mobile', 'UPLOAD_INSERT', 'CLIENT', 'M_EMPL_FACE_CONSENT',
+    ins(md, 200, 'face-consent',     'Face consent from mobile', 'UPLOAD_INSERT', NULL, 'M_EMPL_FACE_CONSENT',
         'EVENT_ID,EMPCD,STATE,AT,BY_USER,DEVICE_ID,WORDING_VERSION', p_unit => u, p_opts => 'EraseOnWithdrawn=Y');
-    ins(md, 210, 'face-recognition', 'Face enrolment from mobile', 'UPLOAD_INSERT', 'CLIENT', 'M_EMPL_FACERECOGNITION',
+    ins(md, 210, 'face-recognition', 'Face enrolment from mobile', 'UPLOAD_INSERT', NULL, 'M_EMPL_FACERECOGNITION',
         'FACE_ID,EMPCD,MODEL_ID,VECTOR,STATUS,ENROLLED_AT,ENROLLED_BY,DEVICE_ID,UPDATED_AT', p_unit => u,
         p_opts => 'RequireConsent=Y;MaxVectorLength=4000');
     -- LOCA / UNIT are not listed: API 2 fills them from the control row (MVC), the phone cannot choose them
@@ -119,7 +118,7 @@ DECLARE
         'TOTALNETT,TOTALGRWT,TASK,NIRIKH,STARTTIME,ENDTIME,RATE,U_NAME,U_ENTDT,U_NAMENEW,U_ENTDTNEW,O_USER,T_ID,DTAG,O_USERNEW,T_IDNEW,' ||
         'TUOM,CASH,SARD_CODE,HAZIRA_CODE,ID,OT_HRS,APP_RECORD_ID', p_unit => u,
         p_opts => 'MaxRows=500;SkipDuplicates=Y;ForceMcid=M001', p_rem => 'duplicates (same estate, hazira_code, date, employee, app_record_id) are not saved again');
-    ins(md, 230, 'machine', 'Machine id', 'READ', 'CLIENT', 'M_MACHINE', p_active => 'N',
+    ins(md, 230, 'machine', 'Machine id', 'READ', NULL, 'M_MACHINE', p_active => 'N',
         p_rem => 'Missing in Excel - machine id is kept in the app; confirm before enabling');
   END;
 BEGIN

@@ -13,8 +13,6 @@ public sealed class CompanyDialog : Form
         _device = new() { PlaceholderText = "blank = none (first phone to sign in is registered)" };
     readonly NumericUpDown _hostedPort = new() { Minimum = 1, Maximum = 65535, Value = 90 };
     readonly NumericUpDown _dbPort = new() { Minimum = 1, Maximum = 65535, Value = 1521 };
-    readonly TextBox _dbUser = new() { PlaceholderText = "the client's Oracle login" }, _dbHost = new() { PlaceholderText = "blank = the API address" };
-    readonly TextBox _dbPass = new() { UseSystemPasswordChar = true };
     readonly NumericUpDown _tokenMin = new() { Minimum = 0, Maximum = 44640, Value = 0 };   // 0 = the saved config lasts until the valid-until date
     readonly CheckBox _active = new() { Text = "Active (may sign in)", Checked = true, AutoSize = true };
     readonly DateTimePicker _from = new() { Format = DateTimePickerFormat.Custom, CustomFormat = "dd-MMM-yyyy", ShowCheckBox = true, Checked = true };
@@ -23,8 +21,6 @@ public sealed class CompanyDialog : Form
 
     // the row as filled in (CtrlId, password and key are not part of it)
     public ControlRow Result { get; private set; }
-    // the client database password typed in (clear, in memory only); the caller encrypts it before it is saved. Blank = keep the saved one.
-    public string? NewDbPassword { get; private set; }
 
     public CompanyDialog(ControlRow? existing)
     {
@@ -66,10 +62,8 @@ public sealed class CompanyDialog : Form
         Put("Main unit", _main, "Doc year", _doc);
         Put("API address *", _ip, "Hosted port *", _hostedPort);
         Put("Database *", _db, "Database port *", _dbPort);
-        Put("Schema *", _schema, "Database host", _dbHost);
-        Put("Database user *", _dbUser, "Database password *", _dbPass);
-        Put("Config minutes", _tokenMin, "Device ID", _device);
-        Put("API clients", _clients);
+        Put("Schema *", _schema, "Config minutes", _tokenMin);
+        Put("Device ID", _device, "API clients", _clients);
         Put("Active from", _from, "Valid until", _to);
         // status, mode and hint rows span the table
         t.RowStyles.Add(new RowStyle(SizeType.AutoSize));
@@ -79,8 +73,8 @@ public sealed class CompanyDialog : Form
         t.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         var hint = new Label
         {
-            Text = "* required.   API address = the server that runs API 2.   Database = Oracle service name.   Database host = the Oracle host (blank = the API address).\n" +
-                   "Database user / password = the client's own Oracle login. The password is saved ENCRYPTED and goes to the phone only inside a sealed config that the phone cannot read. Leave the password blank when editing to keep the saved one.\n" +
+            Text = "* required.   API address = the server that runs API 2.   Database = Oracle service name.\n" +
+                   "The database login is not kept here: API 2 connects with the login in its own settings (DataApi__DbUser / DataApi__DbPassword).\n" +
                    "Unit blank = VB app (no filter).   Unit filled = MVC app (LOCA + UNIT + DOC_YEAR).   Doc year blank = year at the end of the schema name.\n" +
                    "Config minutes: 0 = the saved config on the phone lasts until the valid-until date.   Device ID = the phone this login is registered to (clear it to let the next phone register).",
             ForeColor = SystemColors.GrayText, AutoSize = true, MaximumSize = new Size(700, 0), Margin = new Padding(0, 2, 0, 6)
@@ -103,8 +97,6 @@ public sealed class CompanyDialog : Form
             _name.Text = existing.ClientName; _login.Text = existing.UserId; _loca.Text = existing.Loca ?? ""; _unit.Text = existing.Unit ?? ""; _main.Text = existing.MainUnit ?? "";
             _doc.Text = existing.DocYear ?? ""; _ip.Text = existing.IpAddress; _hostedPort.Value = Clamp(existing.HostedPort, 1, 65535); _db.Text = existing.DatabaseName;
             _dbPort.Value = Clamp(existing.DatabasePort, 1, 65535); _schema.Text = existing.SchemaName; _tokenMin.Value = Clamp(existing.TokenMinutes, 0, 44640);
-            _dbUser.Text = existing.DbUser ?? ""; _dbHost.Text = existing.DbHost ?? "";
-            _dbPass.PlaceholderText = string.IsNullOrEmpty(existing.DbPasswordEnc) ? "(not saved yet)" : "(saved - leave blank to keep)";
             _clients.Text = existing.ApiClients ?? ""; _active.Checked = existing.Active; _device.Text = existing.PhoneId ?? "";
             if (existing.ActiveDate is { } a) _from.Value = a; else _from.Checked = false;
             if (existing.Validity is { } v) _to.Value = v; else _to.Checked = false;
@@ -124,10 +116,7 @@ public sealed class CompanyDialog : Form
             if (!_isNew && !string.Equals(existing!.PhoneId ?? "", r.PhoneId ?? "", StringComparison.Ordinal))
                 warnings.Add(string.IsNullOrEmpty(r.PhoneId) ? "The registered device is removed: the next phone to sign in becomes the registered one." : $"The registered device becomes '{r.PhoneId}': only that phone can sign in.");
             if (warnings.Count > 0 && MessageBox.Show(this, string.Join("\n", warnings.Select(w => "• " + w)) + "\n\nSave anyway?", "Check", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
-            if (_dbPass.Text.Length == 0 && (_isNew || string.IsNullOrEmpty(existing!.DbPasswordEnc)))
-                if (MessageBox.Show(this, "No database password is entered: API 1 cannot issue this company's config until one is saved.\n\nSave anyway?", "Check", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
             Result = r;
-            NewDbPassword = _dbPass.Text.Length == 0 ? null : _dbPass.Text;
             DialogResult = DialogResult.OK;
         };
         AcceptButton = ok;
@@ -143,8 +132,6 @@ public sealed class CompanyDialog : Form
         ClientName = _name.Text.Trim(), UserId = _login.Text.Trim(), Loca = _loca.Text.Trim(), Unit = _unit.Text.Trim(), MainUnit = _main.Text.Trim(), DocYear = _doc.Text.Trim(),
         IpAddress = _ip.Text.Trim(), HostedPort = (int)_hostedPort.Value, DatabaseName = _db.Text.Trim(), DatabasePort = (int)_dbPort.Value, SchemaName = _schema.Text.Trim(),
         TokenMinutes = (int)_tokenMin.Value, ApiClients = _clients.Text.Trim(), Active = _active.Checked,
-        DbUser = string.IsNullOrWhiteSpace(_dbUser.Text) ? null : _dbUser.Text.Trim(), DbHost = string.IsNullOrWhiteSpace(_dbHost.Text) ? null : _dbHost.Text.Trim(),
-        DbPasswordEnc = _row.DbPasswordEnc,
         PhoneId = string.IsNullOrWhiteSpace(_device.Text) ? null : _device.Text.Trim(),
         ActiveDate = _from.Checked ? _from.Value.Date : null, Validity = _to.Checked ? _to.Value.Date : null,
     };

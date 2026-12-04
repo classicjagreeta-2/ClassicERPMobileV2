@@ -26,7 +26,6 @@ public sealed class MainForm : Form
     readonly Button _clearDevice = new() { Text = "Clear device binding", Enabled = false };
     readonly Button _auditLog = new() { Text = "Open audit log" };
     readonly Button _masters = new() { Text = "Master data setup…", Enabled = false };
-    readonly Button _keyBtn = new() { Text = "Encryption key…" };
     readonly DataGridView _grid = new()
     {
         ReadOnly = true, AllowUserToAddRows = false, AllowUserToDeleteRows = false, AllowUserToResizeRows = false, MultiSelect = false,
@@ -74,13 +73,13 @@ public sealed class MainForm : Form
             _grid.Columns.Add(c);
         }
         Col("id", "Id"); Col("company", "Company", fill: true); Col("login", "Login"); Col("loca", "LOCA"); Col("unit", "Unit");
-        Col("mode", "Mode"); Col("status", "Status"); Col("valid", "Valid until"); Col("key", "API key set"); Col("pwd", "Password set"); Col("dbl", "Database login"); Col("dev", "Device ID");
+        Col("mode", "Mode"); Col("status", "Status"); Col("valid", "Valid until"); Col("key", "API key set"); Col("pwd", "Password set"); Col("dev", "Device ID");
         _grid.ColumnHeadersDefaultCellStyle.WrapMode = DataGridViewTriState.False;
         _grid.DefaultCellStyle.Padding = new Padding(2, 2, 2, 2);
 
         // --- actions: buttons size to their text
         void Btn(Button b) { b.AutoSize = true; b.AutoSizeMode = AutoSizeMode.GrowAndShrink; b.Padding = new Padding(12, 4, 12, 4); b.Margin = new Padding(4, 4, 8, 4); }
-        foreach (var b in new[] { _add, _edit, _genKey, _genPass, _setSecret, _clearDevice, _masters, _keyBtn, _auditLog }) Btn(b);
+        foreach (var b in new[] { _add, _edit, _genKey, _genPass, _setSecret, _clearDevice, _masters, _auditLog }) Btn(b);
         _auditLog.Margin = new Padding(40, 4, 8, 4);
         var bottom = new TableLayoutPanel { Dock = DockStyle.Bottom, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, ColumnCount = 1, Padding = new Padding(4, 6, 4, 4) };
         var addrRow = new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true, ColumnCount = 2 };
@@ -90,7 +89,7 @@ public sealed class MainForm : Form
         _api1.Dock = DockStyle.Fill; _api1.Margin = new Padding(0, 4, 8, 4);
         addrRow.Controls.Add(_api1, 1, 0);
         var btnRow = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = true };
-        btnRow.Controls.AddRange(new Control[] { _add, _edit, _genKey, _genPass, _setSecret, _clearDevice, _masters, _keyBtn, _auditLog });
+        btnRow.Controls.AddRange(new Control[] { _add, _edit, _genKey, _genPass, _setSecret, _clearDevice, _masters, _auditLog });
         bottom.Controls.Add(addrRow, 0, 0);
         bottom.Controls.Add(btnRow, 0, 1);
 
@@ -108,7 +107,6 @@ public sealed class MainForm : Form
         _filter.TextChanged += (_, _) => Fill();
         _grid.SelectionChanged += (_, _) => UpdateButtons();
         _masters.Click += (_, _) => { if (_repo != null) { using var m = new MastersForm(_rows); m.ShowDialog(this); } };
-        _keyBtn.Click += (_, _) => { using var k = new KeyDialog(); if (k.ShowDialog(this) == DialogResult.OK) _status.Text = "Encryption key saved for this Windows user."; };
         _add.Click += async (_, _) => await AddCompanyAsync();
         _edit.Click += async (_, _) => await EditCompanyAsync();
         _grid.CellDoubleClick += async (_, e) => { if (e.RowIndex >= 0) await EditCompanyAsync(); };
@@ -185,8 +183,7 @@ public sealed class MainForm : Form
         foreach (var r in _rows.Where(r => f == "" || $"{r.ClientName} {r.UserId} {r.Unit} {r.Loca}".Contains(f, StringComparison.OrdinalIgnoreCase)))
         {
             var i = _grid.Rows.Add(r.CtrlId, r.ClientName, r.UserId, r.Loca, r.Unit ?? "-", r.Mode.ToString(), r.Active ? "Active" : "Inactive",
-                r.Validity?.ToString("dd-MMM-yyyy") ?? "", HashState(r.ApiKeyHash, IsApiKeyHash), HashState(r.PasswordHash, IsPasswordHash),
-                string.IsNullOrWhiteSpace(r.DbUser) ? "NOT SET" : r.DbUser + (string.IsNullOrEmpty(r.DbPasswordEnc) ? " (no password)" : ""), r.PhoneId ?? "");
+                r.Validity?.ToString("dd-MMM-yyyy") ?? "", HashState(r.ApiKeyHash, IsApiKeyHash), string.IsNullOrEmpty(r.PasswordHash) ? "NO" : "Yes", r.PhoneId ?? "");
             _grid.Rows[i].Tag = r;
             if (r.CtrlId == keep) _grid.Rows[i].Selected = true;
             if (!r.Active) _grid.Rows[i].DefaultCellStyle.ForeColor = SystemColors.GrayText;
@@ -194,9 +191,9 @@ public sealed class MainForm : Form
         UpdateButtons();
     }
 
-    // API 1 compares HASHES: a value typed straight into the table (plain text) can never sign in, so the list says so
+    // API 1 compares the API key's HASH: a key typed straight into the table (plain text) can never sign in, so the list says so.
+    // The password is stored as typed, so any value counts.
     static bool IsApiKeyHash(string s) => System.Text.RegularExpressions.Regex.IsMatch(s, "^[0-9A-Fa-f]{64}$");
-    static bool IsPasswordHash(string s) => s.StartsWith("v1.") && s.Split('.').Length == 4;
     static string HashState(string? stored, Func<string, bool> isHash) =>
         string.IsNullOrEmpty(stored) ? "NO" : isHash(stored) ? "Yes" : "PLAIN TEXT - set again";
 
@@ -221,16 +218,6 @@ public sealed class MainForm : Form
         return string.Join(Environment.NewLine, lines) + Environment.NewLine;
     }
 
-    // the key that encrypts client database passwords; asks for it once if it has not been set on this PC yet
-    string? NeedEncryptionKey()
-    {
-        if (KeyStore.Get() is { } k) return k;
-        MessageBox.Show(this, "The encryption key for the database passwords is not set on this PC yet. Enter it now (the same value as Gateway__DbPasswordKey on API 1).", Text, MessageBoxButtons.OK, MessageBoxIcon.Information);
-        using var d = new KeyDialog();
-        d.ShowDialog(this);
-        return KeyStore.Get();
-    }
-
     // ---------------------------------------------------------------- master data
     // a new company: saves the row, generates its password and API key, and shows both once
     async Task AddCompanyAsync()
@@ -239,16 +226,11 @@ public sealed class MainForm : Form
         using var dlg = new CompanyDialog(null);
         if (dlg.ShowDialog(this) != DialogResult.OK) return;
         var c = dlg.Result;
-        if (dlg.NewDbPassword != null)   // the client database password is saved ENCRYPTED
-        {
-            var dbKey = NeedEncryptionKey(); if (dbKey == null) return;
-            c.DbPasswordEnc = SecretBox.Encrypt(dbKey, dlg.NewDbPassword);
-        }
         var key = Hashing.NewApiKey();
         var pw = RandomNumberGenerator.GetString(PasswordChars, 12);
         try
         {
-            c.CtrlId = await _repo.Insert(c, Hashing.HashPassword(pw), Hashing.HashApiKey(key));
+            c.CtrlId = await _repo.Insert(c, pw, Hashing.HashApiKey(key));
         }
         catch (Exception ex) when (ControlRepository.IsDuplicateLogin(ex))
         {
@@ -273,16 +255,9 @@ public sealed class MainForm : Form
         using var dlg = new CompanyDialog(old);
         if (dlg.ShowDialog(this) != DialogResult.OK) return;
         var c = dlg.Result;
-        string? encrypted = null;
-        if (dlg.NewDbPassword != null)
-        {
-            var dbKey = NeedEncryptionKey(); if (dbKey == null) return;
-            encrypted = SecretBox.Encrypt(dbKey, dlg.NewDbPassword);
-        }
         try
         {
             if (!await _repo.UpdateMaster(c)) { MessageBox.Show(this, "The row no longer exists. Refresh the list.", Text); return; }
-            if (encrypted != null) await _repo.SetDbPasswordEnc(c.CtrlId, encrypted);
         }
         catch (Exception ex) when (ControlRepository.IsDuplicateLogin(ex))
         {
@@ -324,7 +299,7 @@ public sealed class MainForm : Form
         try
         {
             var pw = RandomNumberGenerator.GetString(PasswordChars, 12);
-            if (!await _repo.SetPasswordHash(r.CtrlId, Hashing.HashPassword(pw))) { MessageBox.Show(this, "The row no longer exists. Refresh the list.", Text); return; }
+            if (!await _repo.SetPasswordHash(r.CtrlId, pw)) { MessageBox.Show(this, "The row no longer exists. Refresh the list.", Text); return; }
             AppSettings.Audit("Password reset", r.CtrlId, Co(r), r.UserId);
             _status.Text = $"New password stored for {Co(r)} ({r.UserId}).";
             using var d = new SecretDialog("New password", Co(r), r.UserId, "Password", pw, Card(r, ("Password", pw)), $"password_{Safe(r.UserId)}_{r.CtrlId}.txt");
@@ -334,7 +309,7 @@ public sealed class MainForm : Form
         catch (Exception ex) { MessageBox.Show(this, "The password could not be saved (nothing was changed):\n" + FirstLine(ex.Message), Text, MessageBoxButtons.OK, MessageBoxIcon.Warning); }
     }
 
-    // the admin types the password and / or API key; only their hashes are stored (same as the generated ones)
+    // the admin types the password and / or API key; the password is stored as typed, the API key as its hash
     async Task SetSecretAsync()
     {
         var r = Selected(); if (r == null || _repo == null) return;
@@ -345,7 +320,7 @@ public sealed class MainForm : Form
             var done = new List<string>();
             if (dlg.NewPassword != null)
             {
-                if (!await _repo.SetPasswordHash(r.CtrlId, Hashing.HashPassword(dlg.NewPassword))) { MessageBox.Show(this, "The row no longer exists. Refresh the list.", Text); return; }
+                if (!await _repo.SetPasswordHash(r.CtrlId, dlg.NewPassword)) { MessageBox.Show(this, "The row no longer exists. Refresh the list.", Text); return; }
                 AppSettings.Audit("Password set by admin", r.CtrlId, Co(r), r.UserId); done.Add("password");
             }
             if (dlg.NewApiKey != null)

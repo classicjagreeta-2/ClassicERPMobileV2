@@ -15,7 +15,7 @@ public static class ConfigValidator
         {
             CfgId = r.CfgId, Mode = r.AppMode == "MVC" ? AppMode.MVC : AppMode.VB, SeqNo = r.SeqNo, ItemKey = r.ItemKey, Description = r.Description ?? "",
             Op = r.OpType switch { "CONTROL" => OpType.Control, "READ" => OpType.Read, "UPLOAD_INSERT" => OpType.UploadInsert, "DEVICE_CHECK" => OpType.DeviceCheck, _ => OpType.UpdateColumn },
-            ClassicNewSchema = r.SchemaSource == "CLASSICNEW", Table = (r.TableName ?? "").Trim(), Columns = Csv(r.ColumnList),
+            SchemaSource = (r.SchemaSource ?? "").Trim().ToUpperInvariant(), Table = (r.TableName ?? "").Trim(), Columns = Csv(r.ColumnList),
             Aliases = Csv(r.Aliases).Select(a => a.Split('=', 2)).Where(a => a.Length == 2).ToDictionary(a => a[0].Trim(), a => a[1].Trim()),
             FilterColumn = string.IsNullOrWhiteSpace(r.FilterColumn) ? null : r.FilterColumn.Trim(), FilterValues = Csv(r.FilterValues),
             UnitFilter = r.UnitFilter, DocYearFilter = r.DocYearFilter, RequireListing = r.RequireListing, AllowClients = r.AllowClients,
@@ -31,7 +31,7 @@ public static class ConfigValidator
         if (!Key.IsMatch(r.ItemKey ?? "")) e.Add("Key: 1-40 characters, lowercase letters, digits and - only (e.g. tea-estate).");
         if (r.AppMode is not ("VB" or "MVC")) e.Add("Mode must be VB or MVC.");
         if (Array.IndexOf(ConfigRow.OpTypes, r.OpType) < 0) e.Add("Type is not valid.");
-        if (r.SchemaSource is not ("CLIENT" or "CLASSICNEW")) e.Add("Schema source must be the company's schema or CLASSICNEW.");
+        if (!string.IsNullOrWhiteSpace(r.SchemaSource) && !System.Text.RegularExpressions.Regex.IsMatch(r.SchemaSource.Trim(), "^[A-Za-z][A-Za-z0-9_$#]{0,29}$")) e.Add("Schema source must be a schema name (e.g. CLASSICNEW), or blank for the schema of MOBILE_CONTROL.");
         if (r.SeqNo is < 1 or > 99999) e.Add("Order (sequence) must be 1-99999.");
         if ((r.Description ?? "").Length > 100) e.Add("Description is up to 100 characters.");
         if ((r.ColumnList ?? "").Length > 1000) e.Add("Columns list is up to 1000 characters.");

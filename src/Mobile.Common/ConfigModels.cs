@@ -10,7 +10,7 @@ public class ConfigRow
     public string ItemKey { get; set; } = "";
     public string? Description { get; set; }
     public string OpType { get; set; } = "READ";  // CONTROL / READ / UPLOAD_INSERT / UPDATE_COLUMN / DEVICE_CHECK
-    public string SchemaSource { get; set; } = "CLIENT";   // CLIENT = the company's schema, CLASSICNEW
+    public string SchemaSource { get; set; } = "";   // schema of the table (e.g. CLASSICNEW); blank = the schema of MOBILE_CONTROL
     public string TableName { get; set; } = "";
     public string? ColumnList { get; set; }       // CODE,DESCN,PTYPE
     public string? Aliases { get; set; }          // OUTNAME=SOURCECOLUMN,...

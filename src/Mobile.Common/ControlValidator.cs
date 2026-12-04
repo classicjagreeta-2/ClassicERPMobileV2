@@ -27,8 +27,6 @@ public static class ControlValidator
         if ((c.ApiClients ?? "").Length > 100) e.Add("API clients is up to 100 characters.");
         if ((c.PhoneId ?? "").Trim().Length > 60) e.Add("Device ID is up to 60 characters.");
         if (c.TokenMinutes != 0 && c.TokenMinutes is < 5 or > 60 * 24 * 31) e.Add("Config minutes: 0 (API 1's maximum, Gateway__MaxTokenHours) or 5-44640.");
-        if (!string.IsNullOrWhiteSpace(c.DbUser) && !Regex.IsMatch(c.DbUser.Trim(), @"^[A-Za-z0-9_$#.@-]{1,60}$")) e.Add("Database user: letters, digits and _ $ # . @ - only (up to 60).");
-        if (!string.IsNullOrWhiteSpace(c.DbHost) && !Host.IsMatch(c.DbHost.Trim())) e.Add("Database host: letters, digits and . _ - only (blank = the API address).");
         if (c.ActiveDate != null && c.Validity != null && c.Validity.Value.Date < c.ActiveDate.Value.Date) e.Add("Valid-until date is before the active date.");
 
         if (!string.IsNullOrWhiteSpace(c.Unit) && c.Unit.Trim().Length > 4)

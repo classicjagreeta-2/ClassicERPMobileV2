@@ -21,12 +21,6 @@ public class ControlRow
     public string? PhoneId { get; set; }
     // the API key of the API 2 server this company uses (= DataApi__ApiKey there); API 1 sends it to the app in appConfig.api2.apiKey
     public string? Api2Key { get; set; }
-    // the client's database login: DbUser and the encrypted password are stored in MOBILE_CONTROL (DbHost blank = IpAddress);
-    // DbPassword (clear) only ever exists in memory: API 1 puts it in the sealed config, API 2 reads it from there
-    public string? DbUser { get; set; }
-    public string? DbPasswordEnc { get; set; }
-    public string? DbHost { get; set; }
-    public string? DbPassword { get; set; }
     public string? ConfigTable { get; set; }
     public string? DocYear { get; set; }
     // DOC_YEAR of the control row; when blank, the 4-digit year at the end of the schema name (PAY_BTFL2027 -> 2027)
@@ -56,7 +50,7 @@ public class MasterItem
     public string ItemKey { get; set; } = "";
     public string Description { get; set; } = "";
     public OpType Op { get; set; }
-    public bool ClassicNewSchema { get; set; }          // SCHEMA_SOURCE = CLASSICNEW
+    public string SchemaSource { get; set; } = "";       // SCHEMA_SOURCE: schema of the table; blank = the schema of MOBILE_CONTROL
     public string Table { get; set; } = "";
     public List<string> Columns { get; set; } = new();
     public Dictionary<string, string> Aliases { get; set; } = new();   // output name -> source column

@@ -6,7 +6,7 @@ public record BuiltQuery(string Sql, Dictionary<string, object?> Binds);
 // Only validated identifiers go into the text; every value is a bind variable.
 public static class MasterQuery
 {
-    public static string Schema(MasterItem m, ControlRow c) => m.ClassicNewSchema ? "CLASSICNEW" : c.SchemaName;
+    public static string Schema(MasterItem m, ControlRow c) => string.IsNullOrWhiteSpace(m.SchemaSource) ? c.SchemaName : m.SchemaSource.Trim().ToUpperInvariant();
 
     public static void Validate(MasterItem m, ControlRow? c = null)
     {

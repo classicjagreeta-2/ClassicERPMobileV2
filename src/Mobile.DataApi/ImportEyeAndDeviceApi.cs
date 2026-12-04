@@ -129,7 +129,8 @@ public static class ImportEyeApi
 
 // GET /mobile/v1/auth/device-check?username=<user>[&deviceId=<this phone>]
 //   allowed = false when the user has 2+ different device ids, or (deviceId sent) one that is not this phone's. Device ids are never returned.
-// Table / columns come from the 'device-check' item (COLUMN_LIST = user column, device column).
+// Table / columns come from the 'device-check' item (COLUMN_LIST = user column, device column). Without that item: allowed only for the
+// MOBILE_CONTROL login in the token (the phone itself was checked against M_MACHINE when the token was issued).
 public static class DeviceCheckApi
 {
     public static void Map(RouteGroupBuilder v1, Func<ControlRow, OracleConnection> open, ILogger log)
@@ -138,10 +139,18 @@ public static class DeviceCheckApi
         {
             var ctx = (Ctx)c.Items["ctx"]!; var ct = c.RequestAborted;
             var item = ctx.Item("device-check");
-            if (item == null || item.Columns.Count < 2) return Fail(503, "Device check is not set up for this client.");
             username = username?.Trim(); deviceId = deviceId?.Trim();
             if (string.IsNullOrEmpty(username) || username.Length > 60) return Fail(400, "username is required (up to 60 characters).");
             if (deviceId is { Length: > 100 }) return Fail(400, "deviceId is too long.");
+            // no device-check item (missing or ACTIVE = 'N'): MOBILE_CONTROL + M_MACHINE only. The phone was already checked against
+            // M_MACHINE when it got this API 2 token, so the only question left is whether username is the company's mobile login.
+            if (item == null || item.Columns.Count < 2)
+            {
+                if (string.IsNullOrEmpty(ctx.Row.UserId)) return Fail(401, "Sign in to API 1 again (this sign-in does not name the mobile login).");
+                return username.Equals(ctx.Row.UserId, StringComparison.OrdinalIgnoreCase)
+                    ? Results.Json(new { success = true, allowed = true, deviceCount = 1 })
+                    : Results.Json(new { success = true, allowed = false, reason = "NOT_MOBILE_LOGIN", message = "This user is not the company's mobile login. Login is not allowed.", deviceCount = 0 });
+            }
             var (uc, dc) = (item.Columns[0], item.Columns[1]);
             using var con = open(ctx.Row); await con.OpenAsync(ct);
             using var cmd = con.CreateCommand(); cmd.BindByName = true;

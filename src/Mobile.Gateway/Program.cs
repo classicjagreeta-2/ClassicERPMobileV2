@@ -47,7 +47,7 @@ app.MapGet("/health", () => Results.Json(new { status = "ok", service = "Mobile.
 app.MapPost("/gateway/v1/provision", async (HttpContext c, CancellationToken ct) =>
 {
     var h = c.Request.Headers;
-    string user = h["x-username"].ToString().Trim(), pass = h["x-password"].ToString(), key = h["x-api-key"].ToString(), device = h["x-device-id"].ToString().Trim();
+    string user = h["x-username"].ToString().Trim(), pass = h["x-password"].ToString(), key = h["x-api-key"].ToString().Trim(), device = h["x-device-id"].ToString().Trim();
     if (user.Length is 0 or > 30 || pass.Length is 0 or > 200 || key.Length is 0 or > 100 || device.Length is 0 or > 60)
         return Results.Json(new { success = false, message = "Send x-username, x-password, x-api-key and x-device-id as headers." }, statusCode: 400);
 
@@ -80,7 +80,7 @@ app.MapPost("/gateway/v1/provision", async (HttpContext c, CancellationToken ct)
 
     var token = sealer.Seal(new ClientConfig
     {
-        CtrlId = row.CtrlId, Company = row.ClientName, Mode = row.Mode.ToString(), Loca = row.Loca, Unit = row.Unit, MainUnit = row.MainUnit, DocYear = row.EffectiveDocYear,
+        CtrlId = row.CtrlId, User = row.UserId, Company = row.ClientName, Mode = row.Mode.ToString(), Loca = row.Loca, Unit = row.Unit, MainUnit = row.MainUnit, DocYear = row.EffectiveDocYear,
         Schema = row.SchemaName, ValidFrom = row.ActiveDate, ValidTo = row.Validity, Iat = now.ToUnixTimeSeconds(), Exp = expires.ToUnixTimeSeconds()
     });
     var api2 = $"{scheme}://{row.IpAddress}:{row.HostedPort}";

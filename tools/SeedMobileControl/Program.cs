@@ -64,7 +64,7 @@ foreach (var (user, pass, key, genPass, genKey, r) in rows)
         cmd.CommandText = "INSERT INTO CLASSICNEW.MOBILE_CONTROL (CTRL_ID, USER_ID, PASSWORD_HASH, API_KEY_HASH, LOCA, UNIT, IP_ADDRESS, HOSTED_PORT, CLIENT_NAME_DISPLAY, DATABASE_PORT, DATABASE_NAME, SCHEMA_NAME, PHONE_ID, TOKEN_MINUTES, API_CLIENTS, STATUS, MOBILE_ACTIVE_DATE, MOBILE_VALIDITY) " +
                           "VALUES (SEQ_MOBILE_CONTROL.NEXTVAL, :uname, :ph, :kh, :loca, :unitv, :ip, :hp, :cname, :dbp, :db, :schm, :phone, :tm, :ac, :st, :ad, :mv)";
         cmd.Parameters.Add("uname", OracleDbType.Varchar2).Value = user;
-        cmd.Parameters.Add("ph", OracleDbType.Varchar2).Value = Hashing.HashPassword(pass!);
+        cmd.Parameters.Add("ph", OracleDbType.Varchar2).Value = pass!;   // the password is stored as typed
         cmd.Parameters.Add("kh", OracleDbType.Varchar2).Value = Hashing.HashApiKey(key!);
     }
     cmd.Parameters.Add("loca", OracleDbType.Varchar2).Value = V(T(r, "C"));

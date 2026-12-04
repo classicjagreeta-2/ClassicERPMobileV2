@@ -48,20 +48,6 @@ static class Gcm
     }
 }
 
-// The client's database password, encrypted at rest in MOBILE_CONTROL.DB_PASSWORD_ENC. Key: held by API 1 and MobileKeyManager only.
-public static class SecretBox
-{
-    const string Purpose = "mobile-dbpwd-v1";
-    public static string Encrypt(string secretKey, string plain) => "v1." + Gcm.Seal(secretKey, Purpose, Encoding.UTF8.GetBytes(plain));
-    // null = not encrypted with this key / damaged
-    public static string? Decrypt(string secretKey, string? stored)
-    {
-        if (string.IsNullOrEmpty(stored) || !stored.StartsWith("v1.")) return null;
-        var p = Gcm.Open(secretKey, Purpose, stored[3..]);
-        return p == null ? null : Encoding.UTF8.GetString(p);
-    }
-}
-
 // The access token API 1 issues and the phone sends to API 2 (Authorization: Bearer). It says WHO the phone is serving (company, mode,
 // LOCA/UNIT, schema, expiry) and holds NO database connection: no host, port, service, user or password. API 2 connects with the database
 // login in its own settings. Sealed (encrypted + signed) so the phone cannot read or change it.
@@ -78,14 +64,33 @@ public class ClientConfig
     public string Schema { get; set; } = "";          // the company's schema inside API 2's database (not a connection)
     public DateTime? ValidFrom { get; set; }
     public DateTime? ValidTo { get; set; }
+    // the MOBILE_CONTROL login (USER_ID) that signed in to API 1. API 2 uses it as the signed-in user when the company has no
+    // 'user-login' list. Null in tokens from API 1 builds before this field (older API 2 builds ignore it).
+    public string? User { get; set; }
     public long Iat { get; set; }
     public long Exp { get; set; }                      // unix seconds
 
     public ControlRow ToControlRow() => new()
     {
-        CtrlId = CtrlId, ClientName = Company, Loca = Loca, Unit = string.IsNullOrWhiteSpace(Unit) ? null : Unit, MainUnit = MainUnit, DocYear = DocYear,
+        CtrlId = CtrlId, UserId = User ?? "", ClientName = Company, Loca = Loca, Unit = string.IsNullOrWhiteSpace(Unit) ? null : Unit, MainUnit = MainUnit, DocYear = DocYear,
         SchemaName = Schema, ConfigTable = "MOBILE_MASTER_CONFIG", Active = true, ActiveDate = ValidFrom, Validity = ValidTo
     };
+}
+
+// Who is named as the signed-in user on face / consent / attendance calls (header x-app-user), when the company has NO 'user-login'
+// list: the MOBILE_CONTROL login from the token. The header may be left out; if it is sent it must be that same login.
+public static class ControlLoginUser
+{
+    // (null, user) = fine; (status + message, "") = refuse
+    public static ((int Status, string Message)? Error, string By) Resolve(string? header, string? controlUser)
+    {
+        var login = controlUser?.Trim() ?? "";
+        if (login.Length == 0) return ((401, "Sign in to API 1 again (this sign-in does not name the mobile login)."), "");
+        var sent = header?.Trim() ?? "";
+        if (sent.Length > 0 && !sent.Equals(login, StringComparison.OrdinalIgnoreCase))
+            return ((403, $"Only the mobile login {login} may use this app. Send x-app-user: {login}, or leave it out."), "");
+        return (null, login);
+    }
 }
 
 public class ConfigSealer

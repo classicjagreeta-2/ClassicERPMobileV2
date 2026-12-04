@@ -14,7 +14,7 @@ public sealed class MasterDialog : Form
     readonly ComboBox _scope = new() { DropDownStyle = ComboBoxStyle.DropDownList };
     readonly ComboBox _mode = new() { DropDownStyle = ComboBoxStyle.DropDownList };
     readonly ComboBox _type = new() { DropDownStyle = ComboBoxStyle.DropDownList };
-    readonly ComboBox _source = new() { DropDownStyle = ComboBoxStyle.DropDownList };
+    readonly ComboBox _source = new() { DropDownStyle = ComboBoxStyle.DropDown };
     readonly TextBox _key = new() { PlaceholderText = "e.g. tea-estate" }, _desc = new(), _table = new() { PlaceholderText = "e.g. M_TEA_ESTATE" },
         _cols = new() { PlaceholderText = "CODE,DESCN,PTYPE" }, _aliases = new() { PlaceholderText = "OUTNAME=SOURCECOLUMN (optional)" },
         _options = new() { PlaceholderText = "Key=Value;Key=Value (optional)" }, _fcol = new() { PlaceholderText = "e.g. PTYPE" }, _fval = new() { PlaceholderText = "e.g. W,S" },
@@ -49,7 +49,7 @@ public sealed class MasterDialog : Form
 
         _mode.Items.AddRange(new object[] { "VB", "MVC" });
         _type.Items.AddRange(ConfigRow.OpTypes);
-        _source.Items.AddRange(new object[] { "CLIENT", "CLASSICNEW" });
+        _source.Items.AddRange(new object[] { "", "CLASSICNEW" });
 
         var t = new TableLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, ColumnCount = 4 };
         t.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
@@ -105,7 +105,7 @@ public sealed class MasterDialog : Form
         _scope.Enabled = _isNew && lockedScope == null;   // the scope of a saved row is fixed
 
         _mode.SelectedItem = _row.AppMode; _key.Text = _row.ItemKey; _seq.Value = Math.Min(99999, Math.Max(1, _row.SeqNo)); _desc.Text = _row.Description ?? "";
-        _type.SelectedItem = _row.OpType; _source.SelectedItem = _row.SchemaSource; _table.Text = _row.TableName; _cols.Text = _row.ColumnList ?? ""; _aliases.Text = _row.Aliases ?? "";
+        _type.SelectedItem = _row.OpType; _source.Text = _row.SchemaSource; _table.Text = _row.TableName; _cols.Text = _row.ColumnList ?? ""; _aliases.Text = _row.Aliases ?? "";
         _fcol.Text = _row.FilterColumn ?? ""; _fval.Text = _row.FilterValues ?? ""; _ukey.Text = _row.UpdateKeyCol ?? ""; _ucol.Text = _row.UpdateCol ?? "";
         _options.Text = _row.Options ?? ""; _remarks.Text = _row.Remarks ?? "";
         _unit.Checked = _row.UnitFilter; _doc.Checked = _row.DocYearFilter; _listing.Checked = _row.RequireListing; _active.Checked = _row.Active;
@@ -132,7 +132,7 @@ public sealed class MasterDialog : Form
         CfgId = _row.CfgId,
         CtrlId = _isNew ? (_scope.SelectedIndex <= 0 ? null : _companies[_scope.SelectedIndex - 1].CtrlId) : _row.CtrlId,
         AppMode = _mode.SelectedItem as string ?? "VB", SeqNo = (int)_seq.Value, ItemKey = _key.Text.Trim(), Description = _desc.Text.Trim(),
-        OpType = _type.SelectedItem as string ?? "READ", SchemaSource = _source.SelectedItem as string ?? "CLIENT", TableName = _table.Text.Trim(),
+        OpType = _type.SelectedItem as string ?? "READ", SchemaSource = _source.Text.Trim(), TableName = _table.Text.Trim(),
         ColumnList = _cols.Text.Trim(), Aliases = _aliases.Text.Trim(), FilterColumn = _fcol.Text.Trim(), FilterValues = _fval.Text.Trim(),
         UnitFilter = _unit.Checked, DocYearFilter = _doc.Checked, RequireListing = _listing.Checked, AllowClients = _row.AllowClients,
         UpdateKeyCol = _ukey.Text.Trim(), UpdateCol = _ucol.Text.Trim(), UpdateMaxLen = _row.UpdateMaxLen, Active = _active.Checked,

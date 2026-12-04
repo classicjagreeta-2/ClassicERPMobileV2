@@ -17,7 +17,7 @@ public class ControlRepository
     }
 
     const string ControlCols = "CTRL_ID, LOCA, UNIT, MAIN_UNIT, USER_ID, PASSWORD_HASH, API_KEY_HASH, IP_ADDRESS, HOSTED_PORT, CLIENT_NAME_DISPLAY, " +
-        "DATABASE_PORT, DATABASE_NAME, SCHEMA_NAME, DOC_YEAR, PHONE_ID, TOKEN_MINUTES, API_CLIENTS, STATUS, MOBILE_ACTIVE_DATE, MOBILE_VALIDITY, DB_USER, DB_PASSWORD_ENC, DB_HOST, API2_KEY";
+        "DATABASE_PORT, DATABASE_NAME, SCHEMA_NAME, DOC_YEAR, PHONE_ID, TOKEN_MINUTES, API_CLIENTS, STATUS, MOBILE_ACTIVE_DATE, MOBILE_VALIDITY, API2_KEY";
 
     static string? S(OracleDataReader r, string n) { var i = r.GetOrdinal(n); return r.IsDBNull(i) ? null : r.GetString(i).Trim(); }
     static int I(OracleDataReader r, string n, int d) { var i = r.GetOrdinal(n); return r.IsDBNull(i) ? d : Convert.ToInt32(r.GetValue(i)); }
@@ -33,7 +33,7 @@ public class ControlRepository
         DocYear = S(r, "DOC_YEAR"),
         PhoneId = S(r, "PHONE_ID") is { Length: > 0 } p ? p : null, TokenMinutes = I(r, "TOKEN_MINUTES", 720), ApiClients = S(r, "API_CLIENTS"),
         Active = S(r, "STATUS") == "Y", ActiveDate = D(r, "MOBILE_ACTIVE_DATE"), Validity = D(r, "MOBILE_VALIDITY"),
-        DbUser = S(r, "DB_USER"), DbPasswordEnc = S(r, "DB_PASSWORD_ENC"), DbHost = S(r, "DB_HOST"), Api2Key = S(r, "API2_KEY"),
+        Api2Key = S(r, "API2_KEY"),
     };
 
     // the single active row of this login (the unique index guarantees at most one); null = unknown login / none active
@@ -88,7 +88,6 @@ public class ControlRepository
         P("b_tm", OracleDbType.Int32, c.TokenMinutes); P("b_ac", OracleDbType.Varchar2, Nul(c.ApiClients)); P("b_st", OracleDbType.Varchar2, c.Active ? "Y" : "N");
         P("b_ad", OracleDbType.Date, c.ActiveDate?.Date); P("b_mv", OracleDbType.Date, c.Validity?.Date);
         P("b_phone", OracleDbType.Varchar2, Nul(c.PhoneId));   // the registered device id (blank = none; the first phone that signs in is then registered)
-        P("b_dbuser", OracleDbType.Varchar2, Nul(c.DbUser)); P("b_dbhost", OracleDbType.Varchar2, Nul(c.DbHost));
     }
 
     // true when the Oracle error is ORA-00001 (another ACTIVE row already uses this login)
@@ -102,11 +101,10 @@ public class ControlRepository
         using var cmd = con.CreateCommand();
         cmd.BindByName = true;
         cmd.CommandText = "INSERT INTO CLASSICNEW.MOBILE_CONTROL (CTRL_ID, LOCA, UNIT, MAIN_UNIT, USER_ID, IP_ADDRESS, HOSTED_PORT, CLIENT_NAME_DISPLAY, DATABASE_PORT, DATABASE_NAME, " +
-            "SCHEMA_NAME, DOC_YEAR, TOKEN_MINUTES, API_CLIENTS, STATUS, MOBILE_ACTIVE_DATE, MOBILE_VALIDITY, PHONE_ID, DB_USER, DB_HOST, DB_PASSWORD_ENC, PASSWORD_HASH, API_KEY_HASH) " +
-            "VALUES (SEQ_MOBILE_CONTROL.NEXTVAL, :b_loca, :b_unit, :b_main, :b_login, :b_ip, :b_hp, :b_name, :b_dbp, :b_db, :b_schema, :b_doc, :b_tm, :b_ac, :b_st, :b_ad, :b_mv, :b_phone, :b_dbuser, :b_dbhost, :b_dbpw, :b_ph, :b_kh) " +
+            "SCHEMA_NAME, DOC_YEAR, TOKEN_MINUTES, API_CLIENTS, STATUS, MOBILE_ACTIVE_DATE, MOBILE_VALIDITY, PHONE_ID, PASSWORD_HASH, API_KEY_HASH) " +
+            "VALUES (SEQ_MOBILE_CONTROL.NEXTVAL, :b_loca, :b_unit, :b_main, :b_login, :b_ip, :b_hp, :b_name, :b_dbp, :b_db, :b_schema, :b_doc, :b_tm, :b_ac, :b_st, :b_ad, :b_mv, :b_phone, :b_ph, :b_kh) " +
             "RETURNING CTRL_ID INTO :b_rid";
         BindMaster(cmd, c);
-        cmd.Parameters.Add("b_dbpw", OracleDbType.Varchar2).Value = V(Nul(c.DbPasswordEnc));   // already encrypted by the caller
         cmd.Parameters.Add("b_ph", OracleDbType.Varchar2).Value = passwordHash;
         cmd.Parameters.Add("b_kh", OracleDbType.Varchar2).Value = apiKeyHash;
         var rid = cmd.Parameters.Add("b_rid", OracleDbType.Int64, System.Data.ParameterDirection.Output);
@@ -123,7 +121,7 @@ public class ControlRepository
         cmd.BindByName = true;
         cmd.CommandText = "UPDATE CLASSICNEW.MOBILE_CONTROL SET LOCA = :b_loca, UNIT = :b_unit, MAIN_UNIT = :b_main, USER_ID = :b_login, IP_ADDRESS = :b_ip, HOSTED_PORT = :b_hp, " +
             "CLIENT_NAME_DISPLAY = :b_name, DATABASE_PORT = :b_dbp, DATABASE_NAME = :b_db, SCHEMA_NAME = :b_schema, DOC_YEAR = :b_doc, TOKEN_MINUTES = :b_tm, " +
-            "API_CLIENTS = :b_ac, STATUS = :b_st, MOBILE_ACTIVE_DATE = :b_ad, MOBILE_VALIDITY = :b_mv, PHONE_ID = :b_phone, DB_USER = :b_dbuser, DB_HOST = :b_dbhost WHERE CTRL_ID = :b_id";
+            "API_CLIENTS = :b_ac, STATUS = :b_st, MOBILE_ACTIVE_DATE = :b_ad, MOBILE_VALIDITY = :b_mv, PHONE_ID = :b_phone WHERE CTRL_ID = :b_id";
         BindMaster(cmd, c);
         cmd.Parameters.Add("b_id", OracleDbType.Int64).Value = c.CtrlId;
         return await cmd.ExecuteNonQueryAsync(ct) == 1;
@@ -138,7 +136,7 @@ public class ControlRepository
         CfgId = Convert.ToInt64(r.GetValue(r.GetOrdinal("CFG_ID"))),
         CtrlId = r.IsDBNull(r.GetOrdinal("CTRL_ID")) ? null : Convert.ToInt64(r.GetValue(r.GetOrdinal("CTRL_ID"))),
         AppMode = S(r, "APP_MODE") ?? "VB", SeqNo = I(r, "SEQ_NO", 0), ItemKey = S(r, "ITEM_KEY") ?? "", Description = S(r, "DESCRIPTION"),
-        OpType = S(r, "OP_TYPE") ?? "READ", SchemaSource = S(r, "SCHEMA_SOURCE") ?? "CLIENT", TableName = S(r, "TABLE_NAME") ?? "",
+        OpType = S(r, "OP_TYPE") ?? "READ", SchemaSource = S(r, "SCHEMA_SOURCE") ?? "", TableName = S(r, "TABLE_NAME") ?? "",
         ColumnList = S(r, "COLUMN_LIST"), Aliases = S(r, "ALIASES"), FilterColumn = S(r, "FILTER_COLUMN"), FilterValues = S(r, "FILTER_VALUES"),
         UnitFilter = S(r, "UNIT_FILTER") == "Y", DocYearFilter = S(r, "DOC_YEAR_FILTER") == "Y", RequireListing = S(r, "REQUIRE_LISTING") == "Y",
         AllowClients = S(r, "ALLOW_CLIENTS") != "N", UpdateKeyCol = S(r, "UPDATE_KEY_COL"), UpdateCol = S(r, "UPDATE_COL"),
@@ -163,7 +161,7 @@ public class ControlRepository
         void P(string n, OracleDbType t, object? v) => cmd.Parameters.Add(n, t).Value = V(v);
         string YN(bool b) => b ? "Y" : "N";
         P("c_mode", OracleDbType.Varchar2, c.AppMode); P("c_seq", OracleDbType.Int32, c.SeqNo); P("c_key", OracleDbType.Varchar2, c.ItemKey.Trim());
-        P("c_desc", OracleDbType.Varchar2, Nul(c.Description)); P("c_op", OracleDbType.Varchar2, c.OpType); P("c_src", OracleDbType.Varchar2, c.SchemaSource);
+        P("c_desc", OracleDbType.Varchar2, Nul(c.Description)); P("c_op", OracleDbType.Varchar2, c.OpType); P("c_src", OracleDbType.Varchar2, Nul(c.SchemaSource)?.ToUpperInvariant());
         P("c_tbl", OracleDbType.Varchar2, c.TableName.Trim().ToUpperInvariant()); P("c_cols", OracleDbType.Varchar2, Nul(c.ColumnList)); P("c_alias", OracleDbType.Varchar2, Nul(c.Aliases));
         P("c_fcol", OracleDbType.Varchar2, Nul(c.FilterColumn)?.ToUpperInvariant()); P("c_fval", OracleDbType.Varchar2, Nul(c.FilterValues));
         P("c_unit", OracleDbType.Varchar2, YN(c.UnitFilter)); P("c_doc", OracleDbType.Varchar2, YN(c.DocYearFilter)); P("c_list", OracleDbType.Varchar2, YN(c.RequireListing));
@@ -232,9 +230,6 @@ public class ControlRepository
     // the old key / password stop working at once
     public Task<bool> SetApiKeyHash(long id, string hash, CancellationToken ct = default) => UpdateOne("API_KEY_HASH = :v", id, hash, ct);
     public Task<bool> SetPasswordHash(long id, string hash, CancellationToken ct = default) => UpdateOne("PASSWORD_HASH = :v", id, hash, ct);
-    // the client's database password, already encrypted (SecretBox) by the caller; null clears it
-    public Task<bool> SetDbPasswordEnc(long id, string? encrypted, CancellationToken ct = default) =>
-        encrypted == null ? UpdateOne("DB_PASSWORD_ENC = NULL", id, null, ct) : UpdateOne("DB_PASSWORD_ENC = :v", id, encrypted, ct);
     public Task<bool> ClearDevice(long id, CancellationToken ct = default) => UpdateOne("PHONE_ID = NULL", id, null, ct);
 
     public async Task<ControlRow?> GetById(long id, CancellationToken ct = default)
@@ -305,7 +300,7 @@ public class ControlRepository
                 {
                     CfgId = Convert.ToInt64(rd.GetValue(0)), Mode = c.Mode, SeqNo = I(rd, "SEQ_NO", 0), ItemKey = key, Description = S(rd, "DESCRIPTION") ?? "",
                     Op = (S(rd, "OP_TYPE") ?? "") switch { "CONTROL" => OpType.Control, "READ" => OpType.Read, "UPLOAD_INSERT" => OpType.UploadInsert, "DEVICE_CHECK" => OpType.DeviceCheck, _ => OpType.UpdateColumn },
-                    ClassicNewSchema = S(rd, "SCHEMA_SOURCE") == "CLASSICNEW", Table = S(rd, "TABLE_NAME") ?? "",
+                    SchemaSource = (S(rd, "SCHEMA_SOURCE") ?? "").Trim().ToUpperInvariant(), Table = S(rd, "TABLE_NAME") ?? "",
                     Columns = Csv(S(rd, "COLUMN_LIST")),
                     Aliases = Csv(S(rd, "ALIASES")).Select(a => a.Split('=', 2)).Where(a => a.Length == 2).ToDictionary(a => a[0].Trim(), a => a[1].Trim()),
                     FilterColumn = S(rd, "FILTER_COLUMN"), FilterValues = Csv(S(rd, "FILTER_VALUES")),

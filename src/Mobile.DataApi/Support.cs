@@ -55,14 +55,21 @@ public static class Api
         catch (Exception ex) when (ex is not OperationCanceledException) { log.LogError(ex, "{What} failed", what); return Fail(500, "The request could not be completed."); }
     }
 
-    // The phone signs the ERP user in itself (user-login master); face / consent / attendance calls name that user in header x-app-user.
-    // The user must exist in the 'user-login' table (and pass its role filter) - checked here so the audit columns cannot be made up.
+    // The signed-in user that face / consent / attendance calls write into their audit columns.
+    // - Company WITH an active 'user-login' item: the phone signs an ERP user in itself and names it in header x-app-user; the user must
+    //   exist in that table (and pass its role filter) - checked here so the audit columns cannot be made up.
+    // - Company WITHOUT one (item missing or ACTIVE = 'N'): the MOBILE_CONTROL login from the token (MOBILE_CONTROL + M_MACHINE only,
+    //   no ERP user table). x-app-user may be left out; if sent it must be that login.
     public static async Task<(IResult? Error, string By)> AppUser(HttpContext http, Ctx ctx, Func<ControlRow, OracleConnection> open, CancellationToken ct)
     {
         var user = http.Request.Headers["x-app-user"].ToString().Trim();
-        if (user.Length is 0 or > 30) return (Fail(400, "Send the signed-in user in header x-app-user."), "");
         var login = ctx.Item("user-login");
-        if (login == null || login.Columns.Count == 0) return (Fail(503, "user-login is not configured for this client."), "");
+        if (login == null || login.Columns.Count == 0)
+        {
+            var (err, by) = ControlLoginUser.Resolve(user, ctx.Row.UserId);
+            return err is { } e ? (Fail(e.Status, e.Message), "") : (null, by);
+        }
+        if (user.Length is 0 or > 30) return (Fail(400, "Send the signed-in user in header x-app-user."), "");
         using var con = open(ctx.Row);
         await con.OpenAsync(ct);
         var sql = $"SELECT COUNT(*) FROM {ctx.Table(login)} WHERE UPPER(TRIM({login.Columns[0]})) = UPPER(:u)";

@@ -38,24 +38,30 @@ own key store (Android Keystore / iOS Keychain), before saving the file. API 1 o
 * **Mode**: `MOBILE_CONTROL.UNIT` blank = VB (no LOCA / unit / year filter); filled = MVC (`LOCA = :loca AND UNIT = :unit`, plus `DOC_YEAR` where flagged).
 * **Master setup lives in each client's own database** (`MOBILE_MASTER_CONFIG`). The phone reads `GET /mobile/v1/plan` for the list, in order.
 
-## Keys (two, both 32+ characters, keep private)
+## Key (32+ characters, keep private)
 | Setting | Where | What it does |
 |---|---|---|
 | `Gateway__ConfigKey` = `DataApi__ConfigKey` | API 1 and every API 2 | encrypts + signs the access token; **the phone never has it** |
-| `Gateway__DbPasswordKey` = MobileKeyManager *Encryption key…* | API 1 and MobileKeyManager | encrypts the client database passwords stored in MOBILE_CONTROL |
+
+`MOBILE_CONTROL` holds **no database login**: API 2 uses its own `DataApi__Db*` settings, and MobileKeyManager asks for the client's login
+each time it opens a client database (not saved). `sql\08_drop_mobile_control_db_login.sql` drops the old `DB_USER`, `DB_PASSWORD_ENC`, `DB_HOST`
+columns; `Gateway__DbPasswordKey` is no longer used.
 
 ## Setup
-1. Central database: run `sql\01_mobile_control.sql` (adds `DB_USER`, `DB_PASSWORD_ENC`, `DB_HOST`) and `sql\02_mobile_master_config.sql`.
+1. Central database: run `sql\01_mobile_control.sql` and `sql\02_mobile_master_config.sql`.
 2. **Each client database**: the master setup table. Either run `sql\03_client_mobile_master_config.sql` connected as the client's login, or open
-   *Master data setup…* in MobileKeyManager, choose the company, *Open its database*, and answer *Yes* when it offers to create the table.
-3. MobileKeyManager: *Encryption key…* (once per Windows user), then *Add company…* (database user + password, saved encrypted) and generate its API key / password.
+   *Master data setup…* in MobileKeyManager, choose the company, *Open its database* (type the client's database login), and answer *Yes* when it offers to create the table.
+3. MobileKeyManager: *Add company…* and generate its API key / password.
 4. API 1 environment: `Gateway__ConnectionString`, `Gateway__ConfigKey` (+ optional `Gateway__MaxTokenHours` default 24, `Gateway__Api2Scheme`, `Gateway__EnableSwagger`).
 5. API 2 environment (each client server): `DataApi__ConfigKey`, `DataApi__DbService`, `DataApi__DbUser`, `DataApi__DbPassword`
    (+ optional `DataApi__DbHost` default localhost, `DataApi__DbPort` default 1521, `DataApi__EnableSwagger`).
 6. Phone: `POST /gateway/v1/provision` with headers `x-username`, `x-password`, `x-api-key`, `x-device-id`; **save `appConfig`** as the app's config file.
    API 1 binds the company login to ONE phone: `MOBILE_CONTROL.PHONE_ID` blank = the first phone that signs in is registered; another phone gets 403 `device-mismatch` until the binding is cleared in MobileKeyManager. The app must send the same device id on every renewal.
    The device is validated by API 2 afterwards: `GET /mobile/v1/auth/device-check?username=&deviceId=` against the customer's own database.
-   From then on read the file and call `api2.baseUrl` + an end point with `Authorization: Bearer <auth.token>`. Face, consent and attendance calls also send `x-app-user`.
+   From then on read the file and call `api2.baseUrl` + an end point with `Authorization: Bearer <auth.token>`. Face, consent and attendance calls also send `x-app-user`
+   (the ERP user, checked in the `user-login` table). A company whose `user-login` item is missing or switched off (`ACTIVE = 'N'`) uses
+   only MOBILE_CONTROL + M_MACHINE: the signed-in user is the MOBILE_CONTROL login (`x-app-user` left out, or that login), and
+   `auth/device-check` allows only that login.
    When `refreshAfter` is reached, or API 2 answers 401 with `reason: "token-expired"`, call API 1 again with the saved user name / password / API key,
    replace the file and retry. If API 1 refuses (401), the login was blocked or expired: delete the file and show the sign-in screen.
 
@@ -79,7 +85,7 @@ own key store (Android Keystore / iOS Keychain), before saving the file. API 1 o
 
 ## Tested (CLASSICDEV)
 First sign-in, then API 2 alone (API 1 stopped) serving the plan and masters from the client database with no database login of its own;
-tampered / missing / old-style configs refused; a company without a database login refused with 503; master setup editing and table creation
+tampered / missing / old-style configs refused; master setup editing and table creation
 in a client database; VB and MVC filters (MVC on `TMVC_*` test copies, `sql\test\`).
 **Not tested:** a real MVC schema; a second server running API 2 on a different machine from the database; uploads that insert in MVC.
 

@@ -26,8 +26,9 @@ public class AppUserHeader : IOperationFilter
         if (!(path.StartsWith("mobile/v1/face-") || path.StartsWith("mobile/v1/import-eye"))) return;
         op.Parameters.Add(new OpenApiParameter
         {
-            Name = "x-app-user", In = ParameterLocation.Header, Required = true,
-            Description = "The ERP user signed in on the phone (must exist in the user-login master), e.g. AYAN",
+            Name = "x-app-user", In = ParameterLocation.Header, Required = false,
+            Description = "The ERP user signed in on the phone, e.g. AYAN: required when the company has a user-login master (the user must be in it). " +
+                          "Without one, leave it out: the mobile login (MOBILE_CONTROL) is used.",
             Schema = new OpenApiSchema { Type = "string" }
         });
     }

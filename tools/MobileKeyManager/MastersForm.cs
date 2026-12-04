@@ -3,12 +3,13 @@ using Mobile.Common;
 namespace MobileKeyManager;
 
 // Master data setup: the rows of MOBILE_MASTER_CONFIG in ONE CLIENT'S OWN DATABASE - which masters the phone reads, in which order, from which table.
-// Choose the company, open its database (with the encrypted login saved for it), then edit. A row can apply to every company served from that
-// database (default) or to one company only (an override that replaces the default for that company).
+// Choose the company, open its database (the database login is typed in each time and kept in memory only, never saved), then edit.
+// A row can apply to every company served from that database (default) or to one company only (an override that replaces the default for that company).
 public sealed class MastersForm : Form
 {
     ControlRepository? _repo;
     ControlRow? _open;
+    string? _openCs, _openUser;   // connection of the opened client database (memory only)
     readonly ComboBox _company = new() { DropDownStyle = ComboBoxStyle.DropDownList };
     readonly Button _openDb = new() { Text = "Open its database" };
     readonly Label _dbInfo = new() { AutoSize = true, ForeColor = SystemColors.GrayText, Margin = new Padding(8, 8, 0, 0) };
@@ -51,7 +52,7 @@ public sealed class MastersForm : Form
         _scopeFilter.SelectedIndex = 0;
 
         // which company's database to work in
-        foreach (var c in _companies) _company.Items.Add($"{Co(c)}  ({c.UserId})  #{c.CtrlId}" + (string.IsNullOrWhiteSpace(c.DbUser) ? "   - no database login" : ""));
+        foreach (var c in _companies) _company.Items.Add($"{Co(c)}  ({c.UserId})  #{c.CtrlId}");
         if (_company.Items.Count > 0) _company.SelectedIndex = 0;
         _openDb.AutoSize = true; _openDb.Padding = new Padding(10, 2, 10, 2);
         var dbBar = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Padding = new Padding(4), BackColor = Color.FromArgb(235, 242, 250) };
@@ -103,48 +104,77 @@ public sealed class MastersForm : Form
         _add.Enabled = _refresh.Enabled = false;
     }
 
-    // connects to the chosen company's own database with the (decrypted) login saved for it
+    // connects to the chosen company's own database with a login typed in now (nothing is saved)
     async Task OpenDatabaseAsync()
     {
         if (_company.SelectedIndex < 0) return;
         var c = _companies[_company.SelectedIndex];
-        if (string.IsNullOrWhiteSpace(c.DbUser) || string.IsNullOrEmpty(c.DbPasswordEnc))
-        { MessageBox.Show(this, $"{Co(c)} has no database login saved yet.\nUse Edit company to enter its database user and password first.", Text, MessageBoxButtons.OK, MessageBoxIcon.Information); return; }
-        var key = KeyStore.Get();
-        if (key == null) { MessageBox.Show(this, "The encryption key is not set on this PC. Use \"Encryption key…\" in the main window first.", Text, MessageBoxButtons.OK, MessageBoxIcon.Information); return; }
-        var pw = SecretBox.Decrypt(key, c.DbPasswordEnc);
-        if (pw == null) { MessageBox.Show(this, "The saved database password cannot be decrypted with the key on this PC (a different key was used when it was saved). Enter the company's database password again in Edit company.", Text, MessageBoxButtons.OK, MessageBoxIcon.Warning); return; }
-        var host = string.IsNullOrWhiteSpace(c.DbHost) ? c.IpAddress : c.DbHost;
-        _repo = new ControlRepository($"User Id={c.DbUser};Password={pw};Data Source=//{host}:{c.DatabasePort}/{c.DatabaseName};Connection Timeout=20", "MOBILE_MASTER_CONFIG");
+        var login = AskDbLogin(c);
+        if (login == null) return;
+        var (host, port, service, user, pw) = login.Value;
+        _openCs = $"User Id={user};Password={pw};Data Source=//{host}:{port}/{service};Connection Timeout=30";
+        _openUser = user;
+        _repo = new ControlRepository(_openCs, "MOBILE_MASTER_CONFIG");
         _open = c;
-        _dbInfo.Text = $"{c.DbUser} @ {host}:{c.DatabasePort}/{c.DatabaseName}";
+        _dbInfo.Text = $"{user} @ {host}:{port}/{service}";
         _add.Enabled = _refresh.Enabled = true;
         await LoadAsync();
+    }
+
+    // asks for the client database login; host / port / service start from the company row, the user from the last one typed
+    (string Host, int Port, string Service, string User, string Password)? AskDbLogin(ControlRow c)
+    {
+        using var f = new Form
+        {
+            Text = $"Open the database of {Co(c)}", StartPosition = FormStartPosition.CenterParent, FormBorderStyle = FormBorderStyle.FixedDialog,
+            MaximizeBox = false, MinimizeBox = false, ShowInTaskbar = false, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            AutoScaleDimensions = new SizeF(96F, 96F), AutoScaleMode = AutoScaleMode.Dpi, Font = Font, Padding = new Padding(14, 12, 14, 12)
+        };
+        var host = new TextBox { Text = c.IpAddress }; var port = new NumericUpDown { Minimum = 1, Maximum = 65535, Value = Math.Clamp(c.DatabasePort, 1, 65535) };
+        var service = new TextBox { Text = c.DatabaseName }; var user = new TextBox { Text = _openUser ?? "" }; var pw = new TextBox { UseSystemPasswordChar = true };
+        var t = new TableLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, ColumnCount = 2 };
+        t.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize)); t.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 260));
+        void Put(string label, Control ctl)
+        {
+            t.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            t.Controls.Add(new Label { Text = label, AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(0, 8, 10, 8) }, 0, t.RowCount);
+            ctl.Dock = DockStyle.Fill; ctl.Margin = new Padding(0, 4, 0, 4); t.Controls.Add(ctl, 1, t.RowCount++);
+        }
+        Put("Host", host); Put("Port", port); Put("Service", service); Put("User", user); Put("Password", pw);
+        var note = new Label { Text = "The client's own Oracle login. It is used only while this window is open and is not saved.", AutoSize = true, MaximumSize = new Size(380, 0), ForeColor = SystemColors.GrayText, Margin = new Padding(0, 6, 0, 6) };
+        t.RowStyles.Add(new RowStyle(SizeType.AutoSize)); t.Controls.Add(note, 0, t.RowCount); t.SetColumnSpan(note, 2); t.RowCount++;
+        var ok = new Button { Text = "Open", AutoSize = true, Padding = new Padding(14, 4, 14, 4) };
+        var cancel = new Button { Text = "Cancel", AutoSize = true, Padding = new Padding(14, 4, 14, 4), DialogResult = DialogResult.Cancel };
+        var buttons = new FlowLayoutPanel { AutoSize = true, FlowDirection = FlowDirection.RightToLeft, Dock = DockStyle.Fill };
+        buttons.Controls.Add(cancel); buttons.Controls.Add(ok);
+        t.RowStyles.Add(new RowStyle(SizeType.AutoSize)); t.Controls.Add(buttons, 0, t.RowCount); t.SetColumnSpan(buttons, 2); t.RowCount++;
+        f.Controls.Add(t); f.AcceptButton = ok; f.CancelButton = cancel;
+        f.Shown += (_, _) => (user.Text == "" ? user : pw).Focus();
+        ok.Click += (_, _) =>
+        {
+            if (host.Text.Trim() == "" || service.Text.Trim() == "" || user.Text.Trim() == "" || pw.Text == "")
+            { MessageBox.Show(f, "Fill in host, service, user and password.", f.Text, MessageBoxButtons.OK, MessageBoxIcon.Information); return; }
+            f.DialogResult = DialogResult.OK;
+        };
+        if (f.ShowDialog(this) != DialogResult.OK) return null;
+        return (host.Text.Trim(), (int)port.Value, service.Text.Trim(), user.Text.Trim(), pw.Text);
     }
 
     // the table is missing in this client database: offer to create it (and seed the default masters) with the company's own login
     async Task<bool> OfferCreateTableAsync()
     {
         if (_open == null) return false;
-        if (MessageBox.Show(this, $"The table MOBILE_MASTER_CONFIG does not exist in {_open.ClientName}'s database yet.\n\nCreate it now and fill it with the default masters (VB and MVC)?\nThis uses the company's own database login ({_open.DbUser}), which needs the right to create a table and a sequence.",
+        if (MessageBox.Show(this, $"The table MOBILE_MASTER_CONFIG does not exist in {_open.ClientName}'s database yet.\n\nCreate it now and fill it with the default masters (VB and MVC)?\nThis uses the database login you opened it with ({_openUser}), which needs the right to create a table and a sequence.",
                 Text, MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return false;
         try
         {
             UseWaitCursor = true;
-            var con = _dbConnectionString();
-            await ClientScript.RunAsync(con);
+            await ClientScript.RunAsync(_openCs!);
             AppSettings.AuditConfig("Master setup table created in the client database", 0, $"{_open.ClientName} ({_open.UserId})", "MOBILE_MASTER_CONFIG");
             return true;
         }
         catch (Exception ex) { MessageBox.Show(this, "The table could not be created:\n" + First(ex.Message), Text, MessageBoxButtons.OK, MessageBoxIcon.Warning); return false; }
         finally { UseWaitCursor = false; }
-    }
-
-    string _dbConnectionString()
-    {
-        var c = _open!; var pw = SecretBox.Decrypt(KeyStore.Get()!, c.DbPasswordEnc)!;
-        var host = string.IsNullOrWhiteSpace(c.DbHost) ? c.IpAddress : c.DbHost;
-        return $"User Id={c.DbUser};Password={pw};Data Source=//{host}:{c.DatabasePort}/{c.DatabaseName};Connection Timeout=30";
     }
 
     protected override void OnLoad(EventArgs e)
@@ -197,7 +227,7 @@ public sealed class MastersForm : Form
                                           && (f == "" || $"{r.ItemKey} {r.TableName} {r.Description}".Contains(f, StringComparison.OrdinalIgnoreCase))))
         {
             var filter = string.IsNullOrWhiteSpace(r.FilterColumn) ? "" : $"{r.FilterColumn} IN ({r.FilterValues})";
-            var i = _grid.Rows.Add(r.CfgId, ScopeName(r.CtrlId), r.AppMode, r.SeqNo, r.ItemKey, r.Description, r.OpType, r.SchemaSource == "CLASSICNEW" ? "CLASSICNEW" : "Company", r.TableName,
+            var i = _grid.Rows.Add(r.CfgId, ScopeName(r.CtrlId), r.AppMode, r.SeqNo, r.ItemKey, r.Description, r.OpType, string.IsNullOrWhiteSpace(r.SchemaSource) ? "(control)" : r.SchemaSource, r.TableName,
                 (r.ColumnList + (string.IsNullOrWhiteSpace(r.Aliases) ? "" : "  | " + r.Aliases)).Trim(), filter, r.UnitFilter ? "Yes" : "", r.DocYearFilter ? "Yes" : "",
                 r.RequireListing ? "Yes" : "", r.Active ? "Yes" : "OFF", r.Options);
             _grid.Rows[i].Tag = r;

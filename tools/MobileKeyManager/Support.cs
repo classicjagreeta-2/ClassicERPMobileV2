@@ -53,35 +53,6 @@ public class AppSettings
     public static string AuditPath => Path.Combine(Dir, "audit.log");
 }
 
-// The key that encrypts the client database passwords stored in MOBILE_CONTROL (the same key is set on API 1 as Gateway__DbPasswordKey).
-// Taken from the environment variable MOBILEKEYMANAGER_DBPWD_KEY if set; otherwise from this Windows user's protected store (DPAPI):
-// the file is useless on another PC or for another Windows user.
-public static class KeyStore
-{
-    const string Env = "MOBILEKEYMANAGER_DBPWD_KEY";
-    static string FilePath => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "MobileKeyManager", "dbpwd.key");
-
-    public static string? Get()
-    {
-        var e = Environment.GetEnvironmentVariable(Env);
-        if (!string.IsNullOrWhiteSpace(e)) return e.Trim();
-        try
-        {
-            if (!File.Exists(FilePath)) return null;
-            return System.Text.Encoding.UTF8.GetString(System.Security.Cryptography.ProtectedData.Unprotect(File.ReadAllBytes(FilePath), null, System.Security.Cryptography.DataProtectionScope.CurrentUser));
-        }
-        catch { return null; }
-    }
-
-    public static string Source => !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(Env)) ? "environment variable " + Env : File.Exists(FilePath) ? "this Windows user's protected store" : "not set";
-
-    public static void Set(string key)
-    {
-        Directory.CreateDirectory(Path.GetDirectoryName(FilePath)!);
-        File.WriteAllBytes(FilePath, System.Security.Cryptography.ProtectedData.Protect(System.Text.Encoding.UTF8.GetBytes(key.Trim()), null, System.Security.Cryptography.DataProtectionScope.CurrentUser));
-    }
-}
-
 // puts a secret on the clipboard and removes it again after a minute, if nothing else has replaced it
 public static class ClipboardGuard
 {

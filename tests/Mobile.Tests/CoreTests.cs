@@ -165,7 +165,7 @@ public class CoreTests
     static ControlRow Good() => new()
     {
         ClientName = "Acme Tea", UserId = "ACME1", IpAddress = "103.234.116.64", HostedPort = 90, DatabasePort = 1521, DatabaseName = "CLASSICDEV",
-        SchemaName = "PAY_ACME2027", TokenMinutes = 0, DbUser = "ACMEDB", Active = true, ActiveDate = DateTime.Today, Validity = DateTime.Today.AddDays(30)
+        SchemaName = "PAY_ACME2027", TokenMinutes = 0, Active = true, ActiveDate = DateTime.Today, Validity = DateTime.Today.AddDays(30)
     };
 
     [Fact] public void Valid_company_row_passes()
@@ -192,7 +192,7 @@ public class CoreTests
 
     static ConfigRow GoodCfg() => new()
     {
-        AppMode = "VB", SeqNo = 150, ItemKey = "my-master", Description = "My master", OpType = "READ", SchemaSource = "CLIENT", TableName = "M_MYTABLE",
+        AppMode = "VB", SeqNo = 150, ItemKey = "my-master", Description = "My master", OpType = "READ", SchemaSource = "", TableName = "M_MYTABLE",
         ColumnList = "CODE,DESCN,PTYPE", FilterColumn = "PTYPE", FilterValues = "W,S", Active = true
     };
 
@@ -237,7 +237,6 @@ public class CoreTests
         var (c, problem) = s.Open(blob);
         Assert.Null(problem); Assert.Equal("PAY_BATE_NOR2027", c!.Schema);
         var row = c.ToControlRow(); Assert.Equal(AppMode.VB, row.Mode); Assert.Equal("PAY_BATE_NOR2027", row.SchemaName);
-        Assert.Null(row.DbUser); Assert.Null(row.DbPassword); Assert.Null(row.DbHost);   // the connection comes from API 2's own settings
         Assert.Equal("invalid", s.Open("c2." + blob[3..]).Problem);   // a token from the old design is refused: the app signs in again
     }
 
@@ -263,17 +262,6 @@ public class CoreTests
         Assert.Equal("invalid", signIn.Open(a2).Problem);
         Assert.Equal("invalid", access.Open("a2." + a1[3..]).Problem);     // relabelling the prefix does not help: different purpose
         Assert.Equal(c.CtrlId, access.Open(a2).Config!.CtrlId);
-    }
-
-    [Fact] public void Db_password_box_roundtrip_and_wrong_key()
-    {
-        var enc = SecretBox.Encrypt(K1, "sample-db-pw-1");
-        Assert.StartsWith("v1.", enc); Assert.DoesNotContain("sample-db-pw-1", enc);
-        Assert.Equal("sample-db-pw-1", SecretBox.Decrypt(K1, enc));
-        Assert.Null(SecretBox.Decrypt(K2, enc)); Assert.Null(SecretBox.Decrypt(K1, null)); Assert.Null(SecretBox.Decrypt(K1, "plain"));
-        Assert.NotEqual(enc, SecretBox.Encrypt(K1, "sample-db-pw-1"));   // a fresh nonce every time
-        // a sealed config cannot be opened as a password box and vice versa
-        Assert.Null(SecretBox.Decrypt(K1, "v1." + new ConfigSealer(K1).Seal(Cfg(DateTimeOffset.UtcNow.AddDays(1)))[3..]));
     }
 
     [Fact] public void Plan_is_built_in_order_with_the_dedicated_paths()
@@ -306,7 +294,17 @@ public class CoreTests
         Assert.Throws<InvalidOperationException>(() => MasterQuery.Validate(m, Vb()));
     }
 
-    [Fact] public void Password_hash_roundtrip()
+    [Fact] public void Password_is_compared_as_typed()
+    {
+        Assert.True(Hashing.VerifyPassword("JST@123", "JST@123"));
+        Assert.False(Hashing.VerifyPassword("jst@123", "JST@123"));   // case matters
+        Assert.False(Hashing.VerifyPassword("JST@123 ", "JST@123"));
+        Assert.False(Hashing.VerifyPassword("JST@123", null));
+        Assert.False(Hashing.VerifyPassword("JST@123", ""));
+        Assert.False(Hashing.VerifyPassword("", ""));
+    }
+
+    [Fact] public void Older_password_hash_is_still_accepted()
     {
         var h = Hashing.HashPassword("s3cret!");
         Assert.DoesNotContain("s3cret", h);
@@ -327,6 +325,25 @@ public class CoreTests
         Assert.True(c.IsCurrent(new DateTime(2026, 11, 7)));
         Assert.False(c.IsCurrent(new DateTime(2027, 1, 1)));
         c.Active = false; Assert.False(c.IsCurrent(new DateTime(2026, 11, 7)));
+    }
+
+    [Fact] public void Token_carries_the_mobile_login_to_api2()
+    {
+        var s = new ConfigSealer(K1);
+        var cfg = Cfg(DateTimeOffset.UtcNow.AddDays(1)); cfg.User = "JSTADMIN";
+        var (c, _) = s.Open(s.Seal(cfg));
+        Assert.Equal("JSTADMIN", c!.User); Assert.Equal("JSTADMIN", c.ToControlRow().UserId);
+        Assert.Equal("", Cfg(DateTimeOffset.UtcNow.AddDays(1)).ToControlRow().UserId);   // token from an older API 1: no login
+    }
+
+    [Fact] public void Without_user_login_list_the_mobile_login_is_the_signed_in_user()
+    {
+        Assert.Equal("JSTADMIN", ControlLoginUser.Resolve(null, "JSTADMIN").By);         // header left out
+        Assert.Equal("JSTADMIN", ControlLoginUser.Resolve("jstadmin", "JSTADMIN").By);   // same login, any case
+        Assert.Null(ControlLoginUser.Resolve(" JSTADMIN ", "JSTADMIN").Error);
+        Assert.Equal(403, ControlLoginUser.Resolve("AYAN", "JSTADMIN").Error!.Value.Status);   // cannot name someone else
+        Assert.Equal(401, ControlLoginUser.Resolve("JSTADMIN", "").Error!.Value.Status);      // older token: sign in to API 1 again
+        Assert.Equal(401, ControlLoginUser.Resolve(null, null).Error!.Value.Status);
     }
 }
 

@@ -55,7 +55,18 @@ if (swagger)
         {{ new Microsoft.OpenApi.Models.OpenApiSecurityScheme { Reference = new Microsoft.OpenApi.Models.OpenApiReference { Type = Microsoft.OpenApi.Models.ReferenceType.SecurityScheme, Id = "Bearer" } }, Array.Empty<string>() }});
     });
 }
+// Compressed replies (gzip / brotli) when the phone asks for them (Accept-Encoding; Android's HTTP clients do by themselves).
+// Masters are large repetitive JSON: the BSP / DEWN employee list is 15.5 MB plain and about 1 MB gzipped.
+builder.Services.AddResponseCompression(o =>
+{
+    o.EnableForHttps = true;
+    o.Providers.Add<Microsoft.AspNetCore.ResponseCompression.BrotliCompressionProvider>();
+    o.Providers.Add<Microsoft.AspNetCore.ResponseCompression.GzipCompressionProvider>();
+});
+builder.Services.Configure<Microsoft.AspNetCore.ResponseCompression.BrotliCompressionProviderOptions>(o => o.Level = System.IO.Compression.CompressionLevel.Fastest);
+builder.Services.Configure<Microsoft.AspNetCore.ResponseCompression.GzipCompressionProviderOptions>(o => o.Level = System.IO.Compression.CompressionLevel.Fastest);
 var app = builder.Build();
+app.UseResponseCompression();
 if (swagger) { app.UseSwagger(); app.UseSwaggerUI(); }
 var log = app.Logger;
 
@@ -213,7 +224,7 @@ app.MapPost("/mobile/v1/auth/refresh", async (HttpContext c) =>
     if (refused != null) return refused;
     var next = new ClientConfig
     {
-        CtrlId = config.CtrlId, Company = config.Company, Mode = config.Mode, Loca = config.Loca, Unit = config.Unit, MainUnit = config.MainUnit,
+        CtrlId = config.CtrlId, User = config.User, Company = config.Company, Mode = config.Mode, Loca = config.Loca, Unit = config.Unit, MainUnit = config.MainUnit,
         DocYear = config.DocYear, Schema = config.Schema, ValidFrom = config.ValidFrom, ValidTo = config.ValidTo,
         Iat = config.Iat,   // unchanged: the 30-day count runs from the last API 1 sign-in
         Exp = Api2Tokens.NextExpiry(config, now, tokenHours, signInMaxDays).ToUnixTimeSeconds()
@@ -251,6 +262,7 @@ v1.MapGet("/masters/{key}", async (HttpContext c, string key, CancellationToken 
         var q = MasterQuery.BuildSelect(item, row, ((Ctx)c.Items["ctx"]!).Columns(item));
         using var cmd = con.CreateCommand(); cmd.BindByName = true; cmd.CommandText = q.Sql; Bind(cmd, q.Binds);
         using var rd = await cmd.ExecuteReaderAsync(ct);
+        rd.FetchSize = 4 * 1024 * 1024;   // fewer round trips to Oracle for big masters (default 128 KB)
         var rows = new List<Dictionary<string, object?>>();
         while (await rd.ReadAsync(ct))
         {
