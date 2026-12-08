@@ -78,8 +78,15 @@ public class CoreTests
     [Fact] public void Mvc_is_strict_about_its_filter_columns_and_vb_needs_loca()
     {
         var m = Item(true); m.DocYearFilter = true;
-        var q = MasterQuery.BuildSelect(m, Mvc(), new HashSet<string>());   // MVC never drops a condition, even if the column list says so
+        var q = MasterQuery.BuildSelect(m, Mvc(), new HashSet<string>());   // MVC never drops a condition; empty set = table not seen, not judged
         Assert.Contains("LOCA = :loca AND UNIT = :unit AND DOC_YEAR = :docyear", q.Sql);
+        // table seen without DOC_YEAR (Shift Master, M_SHIFT): read without the year, even with DOC_YEAR_FILTER on
+        var shift = MasterQuery.BuildSelect(m, Mvc(), new HashSet<string> { "LOCA", "UNIT" });
+        Assert.Contains("LOCA = :loca AND UNIT = :unit", shift.Sql);
+        Assert.DoesNotContain("DOC_YEAR", shift.Sql); Assert.DoesNotContain("docyear", shift.Binds.Keys);
+        // a missing LOCA / UNIT is still a clear setup error, not ORA-00904
+        Assert.Contains("no UNIT column", Assert.Throws<InvalidOperationException>(() => MasterQuery.BuildSelect(Item(true), Mvc(), new HashSet<string> { "LOCA" })).Message);
+        Assert.Contains("DOC_YEAR = :docyear", MasterQuery.BuildSelect(m, Mvc(), new HashSet<string> { "LOCA", "UNIT", "DOC_YEAR" }).Sql);
         var noLoca = Vb(); noLoca.Loca = null;
         Assert.Throws<InvalidOperationException>(() => MasterQuery.BuildSelect(Item(true), noLoca));
     }

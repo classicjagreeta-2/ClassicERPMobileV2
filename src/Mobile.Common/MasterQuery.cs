@@ -34,7 +34,8 @@ public static class MasterQuery
 
     // The LOCA / UNIT / DOC_YEAR conditions of one item for this company; values always come from the control row, never from the phone.
     //   item's UNIT_FILTER off -> none.
-    //   MVC (UNIT filled): LOCA + UNIT (+ DOC_YEAR when DOC_YEAR_FILTER) - strict: a missing column is a configuration error.
+    //   MVC (UNIT filled): LOCA + UNIT (+ DOC_YEAR when DOC_YEAR_FILTER and the table has DOC_YEAR) - a missing LOCA / UNIT is a
+    //                      configuration error; a table without DOC_YEAR (M_SHIFT) is read without the year.
     //   VB  (UNIT blank) : LOCA       (+ DOC_YEAR when DOC_YEAR_FILTER) - only the columns the table has (tableColumns), so a VB schema
     //                      without DOC_YEAR still works (its year is the schema itself).
     public static List<(string Column, string Bind, string Value)> Scope(MasterItem m, ControlRow c, ISet<string>? tableColumns = null)
@@ -45,9 +46,18 @@ public static class MasterQuery
         if (string.IsNullOrWhiteSpace(c.Loca) || (mvc && string.IsNullOrWhiteSpace(c.Unit)))
             throw new InvalidOperationException(m.ItemKey + (mvc ? " needs LOCA and UNIT" : " needs LOCA") + " on the control row");
         bool Has(string col) => mvc || tableColumns == null || tableColumns.Contains(col);
+        // a non-empty set = the table was found; an empty set (synonym, no grant) is not judged and every condition is kept
+        var known = tableColumns is { Count: > 0 };
+        // MVC never drops LOCA / UNIT: a missing one is named here instead of failing in Oracle as a bare ORA-00904
+        if (mvc && known)
+            foreach (var need in new[] { "LOCA", "UNIT" })
+                if (!tableColumns!.Contains(need))
+                    throw new InvalidOperationException($"{m.ItemKey}: table {m.Table} has no {need} column (set UNIT_FILTER = 'N' for this item, or add the column)");
+        // DOC_YEAR only where the table has it, in MVC too: masters such as M_SHIFT have no year and are read without one
+        bool HasYear() => mvc ? !known || tableColumns!.Contains("DOC_YEAR") : Has("DOC_YEAR");
         if (Has("LOCA")) s.Add(("LOCA", "loca", c.Loca!.Trim()));
         if (mvc) s.Add(("UNIT", "unit", c.Unit!.Trim()));
-        if (m.DocYearFilter && Has("DOC_YEAR"))
+        if (m.DocYearFilter && HasYear())
         {
             if (string.IsNullOrWhiteSpace(c.EffectiveDocYear)) throw new InvalidOperationException(m.ItemKey + " needs DOC_YEAR on the control row");
             s.Add(("DOC_YEAR", "docyear", c.EffectiveDocYear!));

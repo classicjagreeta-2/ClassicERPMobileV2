@@ -14,7 +14,8 @@ public class Ctx
 
     public MasterItem? Item(string key) => Items.FirstOrDefault(i => i.ItemKey.Equals(key, StringComparison.OrdinalIgnoreCase));
     public string Table(MasterItem m) => MasterQuery.Schema(m, Row) + "." + m.Table;
-    public ISet<string>? Columns(MasterItem m) => Row.Mode == AppMode.VB && m.UnitFilter ? _columns(m) : null;   // only VB skips missing columns
+    // VB skips a missing column; MVC skips only a missing DOC_YEAR and names a missing LOCA / UNIT in its error (MasterQuery.Scope)
+    public ISet<string>? Columns(MasterItem m) => m.UnitFilter ? _columns(m) : null;
 
     // MVC: LOCA + UNIT (+ DOC_YEAR); VB: LOCA (+ DOC_YEAR), only the columns the table has. Values come from the control row, never from the phone.
     public List<(string Column, string Bind, string Value)> Scope(MasterItem m) => MasterQuery.Scope(m, Row, Columns(m));

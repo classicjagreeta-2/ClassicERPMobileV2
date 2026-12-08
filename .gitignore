@@ -26,3 +26,4 @@ src/Mobile.DataApi/Properties/launchSettings.json
 *.local.json
 *.secrets.json
 appsettings.Production.json
+publish/update-*/
