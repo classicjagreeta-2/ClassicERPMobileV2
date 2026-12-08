@@ -28,6 +28,17 @@ public class AppUserHeader : IOperationFilter
                 op.Parameters.Add(new OpenApiParameter { Name = name, In = ParameterLocation.Header, Required = req, Description = text, Schema = new OpenApiSchema { Type = "string" } });
             return;
         }
+        if (path == "mobile/v1/masters/{key}" && ctx.ApiDescription.HttpMethod == "GET")   // paging of big masters
+        {
+            foreach (var p in op.Parameters ?? new List<OpenApiParameter>())
+            {
+                if (p.Name == "offset") p.Description = "Optional. First row to skip (0, 5000, 10000 ...). Send together with limit.";
+                if (p.Name == "limit") p.Description = "Optional. Rows per page (1-20000). Leave offset and limit empty to get the whole master. " +
+                                                       "Use it for big masters (employee, kamjari): Swagger cannot display a whole 15 MB reply.";
+            }
+            op.Summary = "Read a master: whole, or one page with offset + limit (reply has total and hasMore)";
+            return;
+        }
         if (!(path.StartsWith("mobile/v1/face-") || path.StartsWith("mobile/v1/import-eye"))) return;
         op.Parameters.Add(new OpenApiParameter
         {

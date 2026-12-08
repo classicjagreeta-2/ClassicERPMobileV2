@@ -75,6 +75,24 @@ public static class MasterQuery
         return new BuiltQuery(sql, binds);
     }
 
+    // Paging for big masters (GET /masters/{key}?offset=&limit=). Rows are ordered by ROWID, so pages are stable and never overlap
+    // or skip a row while the table is unchanged. ROWNUM form (not OFFSET/FETCH) so it also runs on Oracle 11g customer databases.
+    // The extra column is named RN__ and is left out of the reply by the caller.
+    public const int MaxPageSize = 20000;
+    public const string PageRowColumn = "RN__";
+
+    public static BuiltQuery BuildPage(BuiltQuery q, int offset, int limit)
+    {
+        if (offset < 0) throw new ArgumentOutOfRangeException(nameof(offset), "offset must be 0 or more");
+        if (limit is < 1 or > MaxPageSize) throw new ArgumentOutOfRangeException(nameof(limit), $"limit must be 1 to {MaxPageSize}");
+        var binds = new Dictionary<string, object?>(q.Binds) { ["pg_lo"] = offset, ["pg_hi"] = (long)offset + limit };
+        var sql = $"SELECT * FROM (SELECT q__.*, ROWNUM {PageRowColumn} FROM ({q.Sql} ORDER BY ROWID) q__ WHERE ROWNUM <= :pg_hi) WHERE {PageRowColumn} > :pg_lo";
+        return new BuiltQuery(sql, binds);
+    }
+
+    // the number of rows the whole master has for this company (sent with a paged reply, so the phone knows how many pages to fetch)
+    public static BuiltQuery BuildCount(BuiltQuery q) => new($"SELECT COUNT(*) FROM ({q.Sql})", new Dictionary<string, object?>(q.Binds));
+
     // The listing check applies only when the client has a MAIN_UNIT. With MAIN_UNIT empty the table is read directly from the schema.
     public static bool NeedsListingCheck(MasterItem m, ControlRow c) => m.RequireListing && !string.IsNullOrWhiteSpace(c.MainUnit);
 

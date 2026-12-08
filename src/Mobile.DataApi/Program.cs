@@ -268,12 +268,17 @@ v1.MapGet("/plan", (HttpContext c) =>
     return Results.Json(new { success = true, clientName = row.ClientName, mode = row.Mode.ToString(), validTo = row.Validity, syncPlan = PlanBuilder.Build(items) });
 });
 
-// GET /mobile/v1/masters/{key}
-v1.MapGet("/masters/{key}", async (HttpContext c, string key, CancellationToken ct) =>
+// GET /mobile/v1/masters/{key}                       the whole master (as before)
+// GET /mobile/v1/masters/{key}?offset=0&limit=5000   one page: rows offset+1 .. offset+limit, plus total and hasMore.
+//     Big masters (employee: 100 000+ rows, 15 MB) should be read in pages: fetch with offset 0, limit N, then offset N, 2N ... until hasMore is false.
+v1.MapGet("/masters/{key}", async (HttpContext c, string key, int? offset, int? limit, CancellationToken ct) =>
 {
     var (row, items) = Cx(c);
     var item = items.FirstOrDefault(i => i.ItemKey.Equals(key, StringComparison.OrdinalIgnoreCase) && i.Op == OpType.Read);
     if (item == null) return Results.Json(new { success = false, message = "Unknown master." }, statusCode: 404);
+    var paged = limit != null || offset != null;
+    if (paged && (limit is null or < 1 or > MasterQuery.MaxPageSize || offset is < 0))
+        return Results.Json(new { success = false, message = $"For a page send limit 1 to {MasterQuery.MaxPageSize} and offset 0 or more." }, statusCode: 400);
     try
     {
         using var con = Open(row);
@@ -285,6 +290,14 @@ v1.MapGet("/masters/{key}", async (HttpContext c, string key, CancellationToken 
             if (Convert.ToInt32(await lc.ExecuteScalarAsync(ct)) == 0) return Results.Json(new { success = false, message = "Master not available for this unit." }, statusCode: 404);
         }
         var q = MasterQuery.BuildSelect(item, row, ((Ctx)c.Items["ctx"]!).Columns(item));
+        long total = 0;
+        if (paged)
+        {
+            var cq = MasterQuery.BuildCount(q);
+            using var cc = con.CreateCommand(); cc.BindByName = true; cc.CommandText = cq.Sql; Bind(cc, cq.Binds);
+            total = Convert.ToInt64(await cc.ExecuteScalarAsync(ct));
+            q = MasterQuery.BuildPage(q, offset ?? 0, limit!.Value);
+        }
         using var cmd = con.CreateCommand(); cmd.BindByName = true; cmd.CommandText = q.Sql; Bind(cmd, q.Binds);
         using var rd = await cmd.ExecuteReaderAsync(ct);
         rd.FetchSize = 4 * 1024 * 1024;   // fewer round trips to Oracle for big masters (default 128 KB)
@@ -294,15 +307,40 @@ v1.MapGet("/masters/{key}", async (HttpContext c, string key, CancellationToken 
             var o = new Dictionary<string, object?>(rd.FieldCount);
             for (var i = 0; i < rd.FieldCount; i++)
             {
+                var name = rd.GetName(i);
+                if (paged && name == MasterQuery.PageRowColumn) continue;   // the paging row number is not part of the master
                 var v = rd.IsDBNull(i) ? null : rd.GetValue(i);
-                o[rd.GetName(i)] = v is byte[] b ? Convert.ToBase64String(b) : v is string s ? s.Trim() : v;
+                o[name] = v is byte[] b ? Convert.ToBase64String(b) : v is string s ? s.Trim() : v;
             }
             rows.Add(o);
         }
-        log.LogInformation("Master {Key} for control {Id}: {N} rows", key, row.CtrlId, rows.Count);
-        return Results.Json(new { success = true, key = item.ItemKey, count = rows.Count, rows });
+        if (!paged)
+        {
+            log.LogInformation("Master {Key} for control {Id}: {N} rows", key, row.CtrlId, rows.Count);
+            return Results.Json(new { success = true, key = item.ItemKey, count = rows.Count, rows });
+        }
+        var from = offset ?? 0;
+        log.LogInformation("Master {Key} for control {Id}: rows {From}-{To} of {Total}", key, row.CtrlId, from + 1, from + rows.Count, total);
+        return Results.Json(new { success = true, key = item.ItemKey, count = rows.Count, offset = from, limit, total, hasMore = from + rows.Count < total, rows });
     }
-    catch (Exception ex) { log.LogError(ex, "Master {Key} failed for control {Id}", key, row.CtrlId); return Results.Json(new { success = false, message = "The master could not be read." }, statusCode: 500); }
+    catch (Exception ex) when (ex is not OperationCanceledException)
+    {
+        log.LogError(ex, "Master {Key} failed for control {Id}", key, row.CtrlId);
+        // say why, so a setup mistake (wrong table / column, missing grant, LOCA / UNIT missing) can be found without the server log;
+        // only the Oracle error number or the setup check's own text, never SQL or connection details
+        var why = ex switch
+        {
+            OracleException oe => $"ORA-{oe.Number:00000}" + oe.Number switch
+            {
+                942 => " (table not found, or no SELECT grant)",
+                904 => " (a column in the setup does not exist in the table)",
+                _ => ""
+            },
+            InvalidOperationException ie => ie.Message,
+            _ => null
+        };
+        return Results.Json(new { success = false, message = "The master could not be read." + (why == null ? "" : " " + why), error = why }, statusCode: 500);
+    }
 });
 
 // PUT /mobile/v1/masters/{key}/{id}   body { "value": "..." }  sets the ONE column configured as UPDATE_COL (employee face id)
