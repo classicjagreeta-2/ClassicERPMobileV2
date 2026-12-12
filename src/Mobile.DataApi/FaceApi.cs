@@ -14,7 +14,7 @@ public enum FaceResult { Ok, NoEmployee, NoConsent, AlreadyActive, NotFound, Era
 // Face recognition + consent. Ported from ClassicERPMobileAPI/FaceData.cs: same rules (employee exists, one ACTIVE face per employee,
 // consent GIVEN before enrolment, WITHDRAWN erases the face, ERASED cannot change), same checks, same JSON.
 // Differences: table names / schema / LOCA+UNIT scope come from MOBILE_MASTER_CONFIG (items face-recognition, face-consent, employee);
-// RequireConsent / EraseOnWithdrawn / MaxVectorLength come from that item's OPTIONS; the signed-in user is header x-app-user.
+// RequireConsent / EraseOnWithdrawn / MaxVectorLength come from that item's OPTIONS; the signed-in user is the one logged in on the phone (from the token).
 public static class FaceApi
 {
     const string Ts = "'YYYY-MM-DD\"T\"HH24:MI:SS'";
@@ -142,6 +142,7 @@ public static class FaceApi
             using (var ins = Cmd(con, tx, "", ("id", id), ("e", b.Empcd), ("m", b.ModelId), ("v", b.Vector), ("u", by), ("d", b.DeviceId)))
             {
                 ctx.AddScopeColumns(ins, it.Fr, cols, vals);
+                ctx.AddStamps(ins, it.Fr, cols, vals, by);   // PHONE_ID / APP_USER from the token, where the table has them
                 ins.CommandText = $"INSERT INTO {it.Faces} ({string.Join(", ", cols)}) VALUES ({string.Join(", ", vals)})";
                 await ins.ExecuteNonQueryAsync(ct);
             }
@@ -236,6 +237,7 @@ public static class FaceApi
             using (var ins = Cmd(con, tx, "", ("id", id), ("e", b.Empcd), ("s", b.State), ("u", by), ("d", b.DeviceId), ("w", b.WordingVersion)))
             {
                 ctx.AddScopeColumns(ins, it.Fc, cols, vals);
+                ctx.AddStamps(ins, it.Fc, cols, vals, by);   // PHONE_ID / APP_USER from the token, where the table has them
                 ins.CommandText = $"INSERT INTO {it.Consents} ({string.Join(", ", cols)}) VALUES ({string.Join(", ", vals)})";
                 await ins.ExecuteNonQueryAsync(ct);
             }

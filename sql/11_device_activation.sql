@@ -3,7 +3,7 @@
 -- The customer and the phone are identified by:
 --   MOBILE_ACTIVATION  one-time code the office issues for a customer (stored as a hash, expires, used once)
 --   MOBILE_DEVICE      one row per activated phone: which customer it belongs to, its own secret (hash), status
---   MOBILE_AUDIT       every activation / renewal / reset / refusal
+--   MOBILE_AUDIT       every activation / renewal / reset / refusal   (NOT USED from 09-Dec-2026: dropped by sql\14_phone_activation.sql)
 -- MOBILE_CONTROL.MAX_DEVICES caps the active phones of a customer (NULL = no limit).
 -- The Gateway's Oracle login needs SELECT/INSERT/UPDATE on these tables (it already has them if it is CLASSICNEW itself).
 ALTER SESSION SET CURRENT_SCHEMA = CLASSICNEW;

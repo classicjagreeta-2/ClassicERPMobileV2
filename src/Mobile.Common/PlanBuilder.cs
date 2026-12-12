@@ -14,15 +14,14 @@ public static class PlanBuilder
         _ => i.Op switch
         {
             OpType.UploadInsert => $"/mobile/v1/upload/{i.ItemKey}",
-            OpType.DeviceCheck => "/mobile/v1/auth/device-check",
             _ => $"/mobile/v1/masters/{i.ItemKey}"
         }
     };
 
     public static List<PlanEntry> Build(IEnumerable<MasterItem> items) => items
-        .Where(i => i.Op != OpType.Control).OrderBy(i => i.SeqNo)
+        .Where(i => i.Op is not (OpType.Control or OpType.DeviceCheck) && !UserGate.IsHiddenMaster(i)).OrderBy(i => i.SeqNo)   // device-check: older app only, not served
         .Select(i => new PlanEntry(i.SeqNo, i.ItemKey, i.Description,
-            i.Op switch { OpType.Read => "READ", OpType.UploadInsert => "UPLOAD", OpType.DeviceCheck => "CHECK", _ => "UPDATE" },
-            i.Op is OpType.Read or OpType.DeviceCheck ? "GET" : "POST", PathOf(i)))
+            i.Op switch { OpType.Read => "READ", OpType.UploadInsert => "UPLOAD", _ => "UPDATE" },
+            i.Op is OpType.Read ? "GET" : "POST", PathOf(i)))
         .ToList();
 }

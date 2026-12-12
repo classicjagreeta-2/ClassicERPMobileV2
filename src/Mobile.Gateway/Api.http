@@ -2,46 +2,48 @@
 # Start Mobile.Gateway (API 1, port 5090) and Mobile.DataApi (API 2, port 5091) first.
 # Do NOT commit real passwords or keys in this file.
 #
-# THE FLOW
-#   1st time : call API 1 (request 1) with the company login, password and API key -> you get "appConfig". The app SAVES it as its
-#              config file: API 2 address + end points, company details and the access token. No database connection is in it.
-#   from then: the app reads its file and calls ONLY API 2 with  Authorization: Bearer <appConfig.auth.token>  (requests 2-5).
-#              API 1 binds the login to the first phone (x-device-id); the app user is checked by API 2 (request 5). API 1 is called again by the app itself when refreshAfter is reached.
+# THE FLOW (phone activation, 08-Dec-2026)
+#   0. Classic staff activate the phone in Classic Staff Master (MOBILE_CONTROL row with PHONE_ID) and register it at the client
+#      (USER_JAG.MOBILE_PHONE_ID and M_MACHINE).
+#   1. API 1 /activate with the APK key + Phone ID -> appConfig (version 5) + deviceSecret (given once).
+#   2. API 2 /auth/login with User ID + password -> API 2 token; every other API 2 call sends it as Authorization: Bearer.
+#   3. API 1 /renew every ~90 days with the Phone ID + deviceSecret.
 
 @api1 = http://localhost:5090
 @api2 = http://localhost:5091
-
-# The company's details (from MobileKeyManager); deviceId is the phone's id: API 1 binds the login to the first phone, API 2 checks the app user's phone.
-@username = <company login>
-@password = <company password>
-@apikey = <company API key>
-@appUser = <app user name>
-@deviceId = TEST1
+@apkKey = <one of Gateway__ApkKeys>
+@phoneId = <Phone ID>
+@userId = <ERP user>
+@password = <password>
 
 ### 0. Health check (API 1)
 GET {{api1}}/health
 
-### 1. FIRST TIME: sign in through API 1 and get appConfig
-# @name provision
-POST {{api1}}/gateway/v1/provision
-x-username: {{username}}
-x-password: {{password}}
-x-api-key: {{apikey}}
-x-device-id: {{deviceId}}
+### 1. Activate (once per activation)
+# @name activate
+POST {{api1}}/gateway/v1/activate
+x-api-key: {{apkKey}}
+x-device-id: {{phoneId}}
 
-### 2. From now on only API 2: the masters this company's database says to read, in order (send request 1 first)
+### 2. Log in at API 2
+# @name login
+POST {{api2}}/mobile/v1/auth/login
+x-api-key: {{activate.response.body.$.appConfig.api2.apiKey}}
+x-signin-token: {{activate.response.body.$.appConfig.auth.token}}
+x-device-id: {{phoneId}}
+Content-Type: application/json
+
+{ "userId": "{{userId}}", "password": "{{password}}" }
+
+### 3. The masters this company's database says to read, in order
 GET {{api2}}/mobile/v1/plan
-Authorization: Bearer {{provision.response.body.$.appConfig.auth.token}}
+Authorization: Bearer {{login.response.body.$.token}}
 
-### 3. Read a master from the company's own database
+### 4. Read a master
 GET {{api2}}/mobile/v1/masters/division
-Authorization: Bearer {{provision.response.body.$.appConfig.auth.token}}
+Authorization: Bearer {{login.response.body.$.token}}
 
-### 4. Another master
-GET {{api2}}/mobile/v1/masters/tea-estate
-Authorization: Bearer {{provision.response.body.$.appConfig.auth.token}}
-
-### 5. Device check (the app user's registered device, in the customer's database)
-GET {{api2}}/mobile/v1/auth/device-check?username={{appUser}}&deviceId={{deviceId}}
-Authorization: Bearer {{provision.response.body.$.appConfig.auth.token}}
-x-app-user: {{appUser}}
+### 5. Renew at API 1
+POST {{api1}}/gateway/v1/renew
+x-device-id: {{phoneId}}
+x-device-secret: {{activate.response.body.$.deviceSecret}}

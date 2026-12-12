@@ -65,12 +65,16 @@ public static class MasterQuery
         return s;
     }
 
-    public static BuiltQuery BuildSelect(MasterItem m, ControlRow c, ISet<string>? tableColumns = null)
+    // alsoReturn: LOCA / UNIT columns the table has (Ctx.LocaUnitColumns); every master row carries them, added after COLUMN_LIST when
+    // the setup does not list them already
+    public static BuiltQuery BuildSelect(MasterItem m, ControlRow c, ISet<string>? tableColumns = null, IEnumerable<string>? alsoReturn = null)
     {
         Validate(m, c);
         if (m.Op != OpType.Read) throw new InvalidOperationException(m.ItemKey + " is not a READ item");
         var binds = new Dictionary<string, object?>();
         var cols = m.Columns.Concat(m.Aliases.Select(a => $"{a.Value} AS {a.Key}")).ToList();
+        foreach (var x in alsoReturn ?? Array.Empty<string>())
+            if (x is "LOCA" or "UNIT" && !m.Columns.Contains(x, StringComparer.OrdinalIgnoreCase) && !m.Aliases.ContainsKey(x)) cols.Add(x);
         if (cols.Count == 0) throw new InvalidOperationException(m.ItemKey + " has no columns");
         var sql = $"SELECT {string.Join(", ", cols)} FROM {Schema(m, c)}.{m.Table}";
         var where = new List<string>();

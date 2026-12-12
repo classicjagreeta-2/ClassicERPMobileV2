@@ -1,4 +1,4 @@
-﻿using Oracle.ManagedDataAccess.Client;
+using Oracle.ManagedDataAccess.Client;
 
 namespace Mobile.Common;
 
@@ -17,7 +17,8 @@ public class ControlRepository
     }
 
     const string ControlCols = "CTRL_ID, LOCA, UNIT, MAIN_UNIT, USER_ID, PASSWORD_HASH, API_KEY_HASH, IP_ADDRESS, HOSTED_PORT, CLIENT_NAME_DISPLAY, " +
-        "DATABASE_PORT, DATABASE_NAME, SCHEMA_NAME, DOC_YEAR, PHONE_ID, TOKEN_MINUTES, API_CLIENTS, STATUS, MOBILE_ACTIVE_DATE, MOBILE_VALIDITY, API2_KEY";
+        "DATABASE_PORT, DATABASE_NAME, SCHEMA_NAME, DOC_YEAR, PHONE_ID, TOKEN_MINUTES, API_CLIENTS, STATUS, MOBILE_ACTIVE_DATE, MOBILE_VALIDITY, API2_KEY, " +
+        "SECRET_HASH, LAST_RENEWED, ACTIVATED_ON, ACTIVATED_BY, APK_RELEASE";
 
     static string? S(OracleDataReader r, string n) { var i = r.GetOrdinal(n); return r.IsDBNull(i) ? null : r.GetString(i).Trim(); }
     static int I(OracleDataReader r, string n, int d) { var i = r.GetOrdinal(n); return r.IsDBNull(i) ? d : Convert.ToInt32(r.GetValue(i)); }
@@ -34,7 +35,103 @@ public class ControlRepository
         PhoneId = S(r, "PHONE_ID") is { Length: > 0 } p ? p : null, TokenMinutes = I(r, "TOKEN_MINUTES", 720), ApiClients = S(r, "API_CLIENTS"),
         Active = S(r, "STATUS") == "Y", ActiveDate = D(r, "MOBILE_ACTIVE_DATE"), Validity = D(r, "MOBILE_VALIDITY"),
         Api2Key = S(r, "API2_KEY"),
+        SecretHash = S(r, "SECRET_HASH") is { Length: > 0 } sh ? sh : null,
+        LastRenewed = D(r, "LAST_RENEWED"), ActivatedOn = D(r, "ACTIVATED_ON"), ActivatedBy = S(r, "ACTIVATED_BY"),
+        ApkRelease = S(r, "APK_RELEASE"),
     };
+
+    // ---- per-phone rows (sql\14_phone_activation.sql) ----
+    // The phone's row (USER_ID blank, PHONE_ID = this phone, spaces / dashes / case ignored): the ACTIVE one if there is one, otherwise its
+    // latest blocked row (so the caller can answer "blocked"); null = never activated.
+    public async Task<ControlRow?> FindByPhone(string phoneId, CancellationToken ct = default)
+    {
+        using var con = new OracleConnection(_cs);
+        await con.OpenAsync(ct);
+        using var cmd = con.CreateCommand();
+        cmd.BindByName = true;
+        cmd.CommandText = $"SELECT {ControlCols} FROM CLASSICNEW.MOBILE_CONTROL WHERE TRIM(USER_ID) IS NULL " +
+                          "AND UPPER(REGEXP_REPLACE(PHONE_ID, '[^A-Za-z0-9]', '')) = :k ORDER BY CASE WHEN STATUS = 'Y' THEN 0 ELSE 1 END, CTRL_ID DESC";
+        cmd.Parameters.Add("k", OracleDbType.Varchar2).Value = DeviceRepository.DeviceKey(phoneId);
+        using var r = await cmd.ExecuteReaderAsync(ct);
+        return await r.ReadAsync(ct) ? Map((OracleDataReader)r) : null;
+    }
+
+    // Stores the phone's secret hash ONCE: only the call that finds SECRET_HASH empty wins (false = another call already collected it).
+    public async Task<bool> CollectSecret(long ctrlId, string secretHash, string? secretEnc, string? apkRelease, CancellationToken ct = default)
+    {
+        using var con = new OracleConnection(_cs);
+        await con.OpenAsync(ct);
+        using var cmd = con.CreateCommand();
+        cmd.BindByName = true;
+        cmd.CommandText = "UPDATE CLASSICNEW.MOBILE_CONTROL SET SECRET_HASH = :h, SECRET_ENC = :e, LAST_RENEWED = SYSDATE, APK_RELEASE = :r " +
+                          "WHERE CTRL_ID = :id AND STATUS = 'Y' AND SECRET_HASH IS NULL";
+        cmd.Parameters.Add("h", OracleDbType.Varchar2).Value = secretHash;
+        cmd.Parameters.Add("e", OracleDbType.Varchar2).Value = (object?)secretEnc ?? DBNull.Value;
+        cmd.Parameters.Add("r", OracleDbType.Varchar2).Value = (object?)apkRelease ?? DBNull.Value;
+        cmd.Parameters.Add("id", OracleDbType.Int64).Value = ctrlId;
+        return await cmd.ExecuteNonQueryAsync(ct) == 1;
+    }
+
+    public Task<bool> TouchRenewed(long ctrlId, CancellationToken ct = default) => UpdateOne("LAST_RENEWED = SYSDATE", ctrlId, null, ct);
+    // Re-issue activation: the phone may press Activate again and collect a new secret (the old one stops working)
+    public Task<bool> ClearSecret(long ctrlId, CancellationToken ct = default) => UpdateOne("SECRET_HASH = NULL, SECRET_ENC = NULL", ctrlId, null, ct);
+    // the encrypted secret (SECRET_ENC), read only when Classic Staff Master decodes it; null = none stored
+    public async Task<string?> ReadSecretEnc(long ctrlId, CancellationToken ct = default)
+    {
+        using var con = new OracleConnection(_cs);
+        await con.OpenAsync(ct);
+        using var cmd = con.CreateCommand();
+        cmd.BindByName = true;
+        cmd.CommandText = "SELECT SECRET_ENC FROM CLASSICNEW.MOBILE_CONTROL WHERE CTRL_ID = :id";
+        cmd.Parameters.Add("id", OracleDbType.Int64).Value = ctrlId;
+        var v = await cmd.ExecuteScalarAsync(ct);
+        return v is null or DBNull ? null : v.ToString();
+    }
+    public Task<bool> SetStatus(long ctrlId, bool active, CancellationToken ct = default) => UpdateOne("STATUS = :v", ctrlId, active ? "Y" : "N", ct);
+
+    // Delete (Classic staff only): removes one phone row for good. The conditions on USER_ID / PHONE_ID mean a company row (its login, password
+    // and API key) can never be deleted here, whatever id is passed. false = nothing deleted (already gone, or not a phone row).
+    public const string DeletePhoneSql = "DELETE FROM CLASSICNEW.MOBILE_CONTROL WHERE CTRL_ID = :id AND TRIM(USER_ID) IS NULL AND PHONE_ID IS NOT NULL";
+    public async Task<bool> DeletePhone(long ctrlId, CancellationToken ct = default)
+    {
+        using var con = new OracleConnection(_cs);
+        await con.OpenAsync(ct);
+        using var cmd = con.CreateCommand();
+        cmd.BindByName = true;
+        cmd.CommandText = DeletePhoneSql;
+        cmd.Parameters.Add("id", OracleDbType.Int64).Value = ctrlId;
+        return await cmd.ExecuteNonQueryAsync(ct) == 1;   // autocommit: the single statement is committed
+    }
+
+    // Activate Phone (Classic staff only): one new row for the phone, copied from the company row; returns its CTRL_ID.
+    // ORA-00001 (IsDuplicateLogin) = the phone already has an active row.
+    public async Task<long> InsertPhone(long companyCtrlId, string phoneId, DateTime? validFrom, DateTime? validTo, string activatedBy, CancellationToken ct = default)
+    {
+        var key = DeviceRepository.DeviceKey(phoneId);
+        if (key.Length < 6) throw new ArgumentException("The Phone ID needs at least 6 letters or digits.");
+        using var con = new OracleConnection(_cs);
+        await con.OpenAsync(ct);
+        using var cmd = con.CreateCommand();
+        cmd.BindByName = true;
+        cmd.CommandText = "INSERT INTO CLASSICNEW.MOBILE_CONTROL (CTRL_ID, CLIENT_NAME_DISPLAY, LOCA, UNIT, MAIN_UNIT, SCHEMA_NAME, DOC_YEAR, IP_ADDRESS, HOSTED_PORT, API2_KEY, " +
+            "TOKEN_MINUTES, DATABASE_PORT, DATABASE_NAME, STATUS, MOBILE_ACTIVE_DATE, MOBILE_VALIDITY, PHONE_ID, ACTIVATED_BY, ACTIVATED_ON) " +
+            "SELECT SEQ_MOBILE_CONTROL.NEXTVAL, CLIENT_NAME_DISPLAY, LOCA, UNIT, MAIN_UNIT, SCHEMA_NAME, DOC_YEAR, IP_ADDRESS, HOSTED_PORT, API2_KEY, " +
+            "TOKEN_MINUTES, DATABASE_PORT, DATABASE_NAME, 'Y', NVL(:vf, NVL(MOBILE_ACTIVE_DATE, TRUNC(SYSDATE))), " +
+            "CASE WHEN :vt IS NULL OR (MOBILE_VALIDITY IS NOT NULL AND :vt > MOBILE_VALIDITY) THEN MOBILE_VALIDITY ELSE :vt END, " +
+            ":pk, :act_by, SYSDATE FROM CLASSICNEW.MOBILE_CONTROL WHERE CTRL_ID = :cid AND TRIM(USER_ID) IS NOT NULL AND STATUS = 'Y'";
+        cmd.Parameters.Add("vf", OracleDbType.Date).Value = (object?)validFrom?.Date ?? DBNull.Value;
+        cmd.Parameters.Add("vt", OracleDbType.Date).Value = (object?)validTo?.Date ?? DBNull.Value;
+        cmd.Parameters.Add("pk", OracleDbType.Varchar2).Value = key;   // PHONE_ID stored as letters and digits only, upper case
+        // bind name not "by": a reserved word as a bind name gives ORA-01745
+        cmd.Parameters.Add("act_by", OracleDbType.Varchar2).Value = activatedBy.Length > 30 ? activatedBy[..30] : activatedBy;
+        cmd.Parameters.Add("cid", OracleDbType.Int64).Value = companyCtrlId;
+        if (await cmd.ExecuteNonQueryAsync(ct) != 1) throw new InvalidOperationException("The company row is unknown, not active, or is itself a phone row.");
+        using var id = con.CreateCommand();
+        id.BindByName = true;
+        id.CommandText = "SELECT CTRL_ID FROM CLASSICNEW.MOBILE_CONTROL WHERE PHONE_ID = :pk AND TRIM(USER_ID) IS NULL AND STATUS = 'Y'";
+        id.Parameters.Add("pk", OracleDbType.Varchar2).Value = key;
+        return Convert.ToInt64(await id.ExecuteScalarAsync(ct));
+    }
 
     // the single active row of this login (the unique index guarantees at most one); null = unknown login / none active
     public async Task<ControlRow?> FindActiveByUser(string userId, CancellationToken ct = default)

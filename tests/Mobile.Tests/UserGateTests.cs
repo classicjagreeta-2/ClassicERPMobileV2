@@ -35,34 +35,25 @@ public class UserGateTests
         Assert.Equal("X' OR '1'='1", q.Binds["u"]);
     }
 
-    [Fact] public void Access_check_in_mvc_needs_loca_and_unit_of_the_company()
+    [Fact] public void Units_query_reads_units_for_the_user_loca_and_module()
     {
-        var q = UserGate.BuildAccess(Link(true), Mvc(), "AYAN");
-        Assert.Contains("UPPER(TRIM(USER_ORA)) = UPPER(:u)", q.Sql);
-        Assert.Contains("MODULE_CODE", q.Sql);
-        Assert.Contains("LOCA = :loca AND UNIT = :unit", q.Sql);
-        Assert.Equal("BSP", q.Binds["loca"]); Assert.Equal("DEWN", q.Binds["unit"]);
+        var q = UserGate.BuildUnits(Link(false), Mvc(), "AYAN");
+        Assert.Equal("SELECT DISTINCT TRIM(UNIT) FROM CLASSICNEW.USER_SCHEMA_LINK WHERE UPPER(TRIM(USER_ORA)) = UPPER(:u) AND UPPER(TRIM(MODULE_CODE)) IN (UPPER(:f0)) " +
+                     "AND UPPER(TRIM(LOCA)) = UPPER(:loca)", q.Sql);
+        Assert.Equal("BSP", q.Binds["loca"]);
+        Assert.DoesNotContain(":unit", q.Sql);   // the units are read, not filtered
     }
 
-    [Fact] public void Access_check_without_unit_filter_does_not_look_at_loca()
+    [Fact] public void Units_query_without_loca_column_option_does_not_filter_loca()
     {
-        var q = UserGate.BuildAccess(Link(false), Mvc(), "AYAN");
-        Assert.DoesNotContain(":loca", q.Sql);
-    }
-
-    [Fact] public void Access_check_in_vb_filters_by_loca_only_when_the_table_has_it()
-    {
-        var withLoca = UserGate.BuildAccess(Link(true), Vb(), "AYAN", new HashSet<string> { "LOCA" });
-        Assert.Contains("LOCA = :loca", withLoca.Sql);
-        Assert.DoesNotContain(":unit", withLoca.Sql);
-        var without = UserGate.BuildAccess(Link(true), Vb(), "AYAN", new HashSet<string>());
-        Assert.DoesNotContain(":loca", without.Sql);
+        var l = Link(false); l.Options["LocaColumn"] = "";
+        Assert.DoesNotContain(":loca", UserGate.BuildUnits(l, Mvc(), "AYAN").Sql);
     }
 
     [Fact] public void Allow_column_adds_an_in_list_of_binds()
     {
         var l = Link(true); l.Options["AllowColumn"] = "API_ALLOW"; l.Options["AllowValues"] = "1, 35";
-        var q = UserGate.BuildAccess(l, Mvc(), "AYAN");
+        var q = UserGate.BuildUnits(l, Mvc(), "AYAN");
         Assert.Contains("TRIM(TO_CHAR(API_ALLOW)) IN (:a0, :a1)", q.Sql);
         Assert.Equal("1", q.Binds["a0"]); Assert.Equal("35", q.Binds["a1"]);
     }
@@ -70,15 +61,71 @@ public class UserGateTests
     [Fact] public void Allow_column_without_values_is_refused()
     {
         var l = Link(true); l.Options["AllowColumn"] = "API_ALLOW";
-        Assert.Throws<InvalidOperationException>(() => UserGate.BuildAccess(l, Mvc(), "AYAN"));
+        Assert.Throws<InvalidOperationException>(() => UserGate.BuildUnits(l, Mvc(), "AYAN"));
     }
 
     [Fact] public void Illegal_column_name_in_options_is_refused()
     {
         var l = Link(true); l.Options["UserColumn"] = "USER_ORA; DROP TABLE X";
-        Assert.Throws<InvalidOperationException>(() => UserGate.BuildAccess(l, Mvc(), "AYAN"));
+        Assert.Throws<InvalidOperationException>(() => UserGate.BuildUnits(l, Mvc(), "AYAN"));
+        var u = Link(true); u.Options["UnitColumn"] = "UNIT--";
+        Assert.Throws<InvalidOperationException>(() => UserGate.BuildUnits(u, Mvc(), "AYAN"));
     }
 
+    [Fact] public void No_link_rows_means_all_units()
+    {
+        var (ok, units) = UnitAccess.Decide(Array.Empty<string>(), Mvc());
+        Assert.True(ok); Assert.Equal(new[] { "ALL" }, units);
+    }
+
+    [Fact] public void Link_rows_give_those_units_and_mvc_unit_must_be_one_of_them()
+    {
+        var (ok, units) = UnitAccess.Decide(new[] { "dewn ", "BOUG", "DEWN", null }, Mvc());
+        Assert.True(ok); Assert.Equal(new[] { "BOUG", "DEWN" }, units);
+        Assert.False(UnitAccess.Decide(new[] { "BOUG" }, Mvc()).Allowed);
+        Assert.True(UnitAccess.Decide(new[] { "BOUG" }, Vb()).Allowed);   // VB: the list is sealed and returned, not refused here
+    }
+
+    static MasterItem PhoneLogin()
+    {
+        var l = Login(); l.Options["PasswordColumn"] = "USER_PWD"; l.Options["PasswordFormat"] = "Plain";
+        return l;
+    }
+
+    [Fact] public void Password_query_reads_only_the_password_column_with_role_filter()
+    {
+        var q = UserGate.BuildPassword(PhoneLogin(), Mvc(), "AYAN");
+        Assert.Equal("SELECT ACCESS_STR, USER_ORA FROM CLASSICNEW.USER_JAG WHERE UPPER(TRIM(USER_ORA)) = UPPER(:u) AND UPPER(TRIM(USER_ROLE)) IN (UPPER(:f0), UPPER(:f1))", q.Sql);
+        // always ACCESS_STR with the ERP method, whatever OPTIONS say (REMARKS / PASSWORD are never read)
+        var remarks = Login(); remarks.Options["PasswordColumn"] = "REMARKS"; remarks.Options["PasswordFormat"] = "Plain";
+        Assert.StartsWith("SELECT ACCESS_STR, USER_ORA FROM", UserGate.BuildPassword(remarks, Mvc(), "AYAN").Sql);
+        Assert.Equal("ClassicErp", UserGate.PasswordFormat(remarks));
+    }
+
+    [Fact] public void Phone_users_query_compares_the_stored_phone_value_as_a_bind()
+    {
+        var q = UserGate.BuildPhoneUsers(PhoneLogin(), Mvc(), "ABC123");
+        Assert.Contains("FROM CLASSICNEW.USER_JAG WHERE UPPER(REPLACE(REPLACE(REPLACE(TRIM(PHONE_ID)", q.Sql);
+        Assert.Equal("ABC123", q.Binds["ph"]);
+    }
+
+    [Fact] public void Every_call_check_needs_user_role_and_this_phone_in_one_query()
+    {
+        var q = UserGate.BuildStillRegistered(PhoneLogin(), Mvc(), "AMRITA", "ABC123");
+        Assert.Equal("SELECT COUNT(*) FROM CLASSICNEW.USER_JAG WHERE UPPER(TRIM(USER_ORA)) = UPPER(:u) AND " +
+                     "UPPER(REPLACE(REPLACE(REPLACE(TRIM(PHONE_ID), ' ', ''), '-', ''), ':', '')) = :ph AND " +
+                     "UPPER(TRIM(USER_ROLE)) IN (UPPER(:f0), UPPER(:f1))", q.Sql);
+        Assert.Equal("AMRITA", q.Binds["u"]); Assert.Equal("ABC123", q.Binds["ph"]);
+    }
+
+    [Fact] public void User_list_with_password_column_is_not_served_as_a_master()
+    {
+        Assert.False(UserGate.IsHiddenMaster(Login()));
+        Assert.True(UserGate.IsHiddenMaster(PhoneLogin()));
+        var phoneOnly = Login(); phoneOnly.Options["PhoneColumn"] = "PHONE_ID";   // password column not set yet: the list stays hidden
+        Assert.True(UserGate.IsHiddenMaster(phoneOnly));
+        Assert.DoesNotContain(PlanBuilder.Build(new[] { PhoneLogin() }), p => p.key == "user-login");
+    }
     [Fact] public void Token_carries_the_checked_user_and_old_tokens_without_it_still_open()
     {
         var s = new ConfigSealer("0123456789abcdef0123456789abcdef", ConfigSealer.Api2Access);

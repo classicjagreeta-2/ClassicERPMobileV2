@@ -4,6 +4,9 @@ rem PRIVATE once filled in: it holds the database password and keys - never comm
 set Gateway__ConnectionString=User Id=CLASSICNEW;Password=<password>;Data Source=//103.234.116.64:1521/CLASSICDEV
 set Gateway__ConfigKey=<32+ random characters, the same text as on API 2>
 rem set Gateway__MaxTokenHours=24
+rem Phone activation: the API keys built into the APK, one per release (16+ characters each); removing one shuts that release out
+set Gateway__ApkKeys=<release>=<APK API key>
+rem set Gateway__RenewDays=90
 set Gateway__EnableSwagger=false
 cd /d "%~dp0Gateway"
 .\Mobile.Gateway.exe --urls http://0.0.0.0:93

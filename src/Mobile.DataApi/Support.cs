@@ -9,8 +9,53 @@ public class Ctx
     public ControlRow Row { get; }
     public List<MasterItem> Items { get; }
     readonly Func<MasterItem, ISet<string>?> _columns;
+    readonly Func<MasterItem, ISet<string>> _stampColumns;
+    // the API 2 token of this call (null outside the v1 group)
+    public ClientConfig? Token { get; }
     // columns: the LOCA / UNIT / DOC_YEAR columns a table really has (looked up once and cached by the caller); null = not checked
-    public Ctx(ControlRow row, List<MasterItem> items, Func<MasterItem, ISet<string>?>? columns = null) { Row = row; Items = items; _columns = columns ?? (_ => null); }
+    // stampColumns: which of PHONE_ID / APP_USER a table has (only those are stamped)
+    public Ctx(ControlRow row, List<MasterItem> items, Func<MasterItem, ISet<string>?>? columns = null, ClientConfig? token = null,
+        Func<MasterItem, ISet<string>>? stampColumns = null)
+    {
+        Row = row; Items = items; _columns = columns ?? (_ => null); Token = token;
+        _stampColumns = stampColumns ?? (_ => new HashSet<string>());
+    }
+
+    // a phone that logged in with POST /auth/login (per-phone activation): its rows must carry u_entdt and are stamped with its Phone ID
+    public bool IsPhoneLogin => !string.IsNullOrEmpty(Token?.PhoneId);
+
+    // Every transaction carries the Phone ID and the logged-in user, both from the signed token (never from the phone's data), in the
+    // columns PHONE_ID / APP_USER where the table has them. by = the user the call already resolved (used for older tokens without AppUser).
+    public void AddStamps(OracleCommand c, MasterItem m, List<string> cols, List<string> vals, string? by)
+    {
+        var have = _stampColumns(m);
+        void Add(string col, string? value)
+        {
+            if (string.IsNullOrEmpty(value) || !have.Contains(col) || cols.Contains(col, StringComparer.OrdinalIgnoreCase)) return;
+            var bind = "st_" + col.ToLowerInvariant();
+            cols.Add(col); vals.Add(":" + bind);
+            c.Parameters.Add(bind, OracleDbType.Varchar2).Value = value.Length > 60 ? value[..60] : value;
+        }
+        Add("PHONE_ID", Token?.PhoneId);
+        var user = string.IsNullOrEmpty(Token?.AppUser) ? by : Token!.AppUser;
+        Add("APP_USER", user is { Length: > 30 } ? user[..30] : user);
+    }
+
+    // LOCA / UNIT columns the table really has (looked up whatever UNIT_FILTER says).
+    //   forWrite = false (master reads): every one the table has, so each row shows its LOCA / UNIT.
+    //   forWrite = true  (transactions): only those the company has a value for (a VB company has no UNIT); the value is the company's.
+    public List<string> LocaUnitColumns(MasterItem m, bool forWrite)
+    {
+        var have = _columns(m); var list = new List<string>();
+        if (have == null || have.Count == 0) return list;
+        if (have.Contains("LOCA") && (!forWrite || !string.IsNullOrWhiteSpace(Row.Loca))) list.Add("LOCA");
+        if (have.Contains("UNIT") && (!forWrite || !string.IsNullOrWhiteSpace(Row.Unit))) list.Add("UNIT");
+        return list;
+    }
+
+    // the columns the server itself fills on a transaction (LOCA / UNIT / DOC_YEAR): a value the phone sends for one of them is ignored
+    public ISet<string> ServerFilledColumns(MasterItem m) =>
+        new HashSet<string>(Scope(m).Select(s => s.Column).Concat(LocaUnitColumns(m, true)), StringComparer.OrdinalIgnoreCase);
 
     public MasterItem? Item(string key) => Items.FirstOrDefault(i => i.ItemKey.Equals(key, StringComparison.OrdinalIgnoreCase));
     public string Table(MasterItem m) => MasterQuery.Schema(m, Row) + "." + m.Table;
@@ -28,9 +73,17 @@ public class Ctx
     }
 
     // extra columns for an INSERT into a scoped table (the row gets the company's LOCA / UNIT / DOC_YEAR)
+    // every transaction gets the company's LOCA / UNIT where the table has those columns (whatever UNIT_FILTER says), plus DOC_YEAR when filtered
     public void AddScopeColumns(OracleCommand c, MasterItem m, List<string> cols, List<string> vals)
     {
         foreach (var s in Scope(m)) { cols.Add(s.Column); vals.Add(":" + s.Bind); c.Parameters.Add(s.Bind, OracleDbType.Varchar2).Value = s.Value; }
+        foreach (var col in LocaUnitColumns(m, true))
+        {
+            if (cols.Contains(col, StringComparer.OrdinalIgnoreCase)) continue;
+            var bind = "lu_" + col.ToLowerInvariant();
+            cols.Add(col); vals.Add(":" + bind);
+            c.Parameters.Add(bind, OracleDbType.Varchar2).Value = (col == "LOCA" ? Row.Loca : Row.Unit)!.Trim();
+        }
     }
 }
 
@@ -56,40 +109,10 @@ public static class Api
         catch (Exception ex) when (ex is not OperationCanceledException) { log.LogError(ex, "{What} failed", what); return Fail(500, "The request could not be completed."); }
     }
 
-    // The signed-in user that face / consent / attendance calls write into their audit columns.
-    // - Company WITH an active 'user-login' item: the phone signs an ERP user in itself and names it in header x-app-user; the user must
-    //   exist in that table (and pass its role filter) - checked here so the audit columns cannot be made up.
-    // - Company WITHOUT one (item missing or ACTIVE = 'N'): the MOBILE_CONTROL login from the token (MOBILE_CONTROL + M_MACHINE only,
-    //   no ERP user table). x-app-user may be left out; if sent it must be that login.
-    public static async Task<(IResult? Error, string By)> AppUser(HttpContext http, Ctx ctx, Func<ControlRow, OracleConnection> open, CancellationToken ct)
-    {
-        var user = http.Request.Headers["x-app-user"].ToString().Trim();
-        // the user API 2 already checked (user-login + user-schema-link) when it issued this token: no second lookup, and the header cannot name someone else
-        if (http.Items["tokenUser"] is string tu && tu.Length > 0)
-            return user.Length > 0 && !user.Equals(tu, StringComparison.OrdinalIgnoreCase)
-                ? (Fail(403, "This token belongs to another user. Sign in again."), "")
-                : (null, tu);
-        var login = ctx.Item("user-login");
-        if (login == null || login.Columns.Count == 0)
-        {
-            var (err, by) = ControlLoginUser.Resolve(user, ctx.Row.UserId);
-            return err is { } e ? (Fail(e.Status, e.Message), "") : (null, by);
-        }
-        if (user.Length is 0 or > 30) return (Fail(400, "Send the signed-in user in header x-app-user."), "");
-        using var con = open(ctx.Row);
-        await con.OpenAsync(ct);
-        var sql = $"SELECT COUNT(*) FROM {ctx.Table(login)} WHERE UPPER(TRIM({login.Columns[0]})) = UPPER(:u)";
-        using var c = con.CreateCommand();
-        c.BindByName = true;
-        c.Parameters.Add("u", OracleDbType.Varchar2).Value = user;
-        if (login.FilterColumn != null && login.FilterValues.Count > 0)
-        {
-            var names = new List<string>();
-            for (var i = 0; i < login.FilterValues.Count; i++) { names.Add("UPPER(:f" + i + ")"); c.Parameters.Add("f" + i, OracleDbType.Varchar2).Value = login.FilterValues[i]; }
-            sql += $" AND UPPER(TRIM({login.FilterColumn})) IN ({string.Join(", ", names)})";
-        }
-        c.CommandText = sql;
-        if (Convert.ToInt32(await c.ExecuteScalarAsync(ct)) == 0) return (Fail(403, "This user is not allowed to use the mobile app."), "");
-        return (null, user);
-    }
+    // The signed-in user that face / consent / attendance / upload calls write into their audit columns: the user that logged in on this
+    // phone (POST /auth/login), sealed in the token and re-checked in USER_JAG on every call. (The older app's header x-app-user was removed.)
+    public static Task<(IResult? Error, string By)> AppUser(HttpContext http, Ctx ctx, Func<ControlRow, OracleConnection> open, CancellationToken ct) =>
+        Task.FromResult(string.IsNullOrEmpty(ctx.Token?.AppUser)
+            ? ((IResult?)Fail(401, "Log in again (POST /mobile/v1/auth/login)."), "")
+            : ((IResult?)null, ctx.Token!.AppUser!));
 }

@@ -8,6 +8,9 @@
 -- The office registers each phone: put its device id (the app shows it, and API 2 returns it in the 403 reply) into PHONE_ID of the
 -- machine row for that LOCA / UNIT, e.g.
 --   UPDATE <schema>.M_MACHINE SET PHONE_ID = 'E10F 575B DB09 7DEA' WHERE LOCA = 'BTE' AND CODE = '<machine code>';
+-- From 09-Dec-2026 PHONE_ID holds the phone ENCRYPTED (the same value as USER_JAG.PHONE_ID, written by Classic Staff Master >
+-- Register at client > Put phone on machine; SQL in sql\15_client_phone_login.sql). A plain value like the one above is then no longer
+-- accepted unless the machine item has OPTIONS PhoneFormat=Plain.
 ALTER SESSION SET CURRENT_SCHEMA = CLASSICNEW;
 
 UPDATE MOBILE_MASTER_CONFIG

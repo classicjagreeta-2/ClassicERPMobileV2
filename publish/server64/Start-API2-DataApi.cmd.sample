@@ -8,6 +8,9 @@ set DataApi__DbUser=<client database user>
 set DataApi__DbPassword=<client database password>
 rem set DataApi__DbHost=localhost
 rem set DataApi__DbPort=1521
+rem Phone login: the client's own key (32+ characters) for the encrypted Phone ID in USER_JAG.MOBILE_PHONE_ID (sql\15_client_phone_login.sql)
+set DataApi__PhoneIdKey=<32+ random characters, kept only on this server>
+rem set DataApi__SignInMaxDays=90
 set DataApi__EnableSwagger=false
 cd /d "%~dp0DataApi"
 .\Mobile.DataApi.exe --urls http://0.0.0.0:94

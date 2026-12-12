@@ -5,18 +5,6 @@ namespace Mobile.Tests;
 
 public class DeviceTests
 {
-    [Fact] public void Activation_code_has_ten_characters_in_two_groups()
-    {
-        var c = DeviceRepository.NewCode();
-        Assert.Matches("^[A-HJ-NP-Z2-9]{5}-[A-HJ-NP-Z2-9]{5}$", c);
-        Assert.NotEqual(c, DeviceRepository.NewCode());
-    }
-
-    [Fact] public void Code_typed_loosely_gives_the_same_hash()
-    {
-        Assert.Equal(DeviceRepository.NormCode("abcde-fghjk"), DeviceRepository.NormCode(" ABCDE FGHJK "));
-    }
-
     [Fact] public void Device_id_written_differently_is_the_same_phone() =>
         Assert.Equal(DeviceRepository.DeviceKey("e10f 575b-12:ab"), DeviceRepository.DeviceKey("E10F575B12AB"));
 

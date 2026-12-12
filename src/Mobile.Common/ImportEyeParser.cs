@@ -8,7 +8,7 @@ namespace Mobile.Common;
 // "Mobile to ERP Import Transaction data for Employee Attendance" are accepted; every value is checked for type and size.
 public static class ImportEyeParser
 {
-    public enum Kind { Text, Number, Date, Time }
+    public enum Kind { Text, Number, Date, Time, DateTime }
     public record Col(string Json, string Column, Kind Kind, int Size, int Scale = 0);
 
     static Col S(string n, int len, string? col = null) => new(n, (col ?? n).ToUpperInvariant(), Kind.Text, len);
@@ -28,14 +28,30 @@ public static class ImportEyeParser
         N("totalnett", 12), N("totalgrwt", 12), N("task", 12), N("nirikh", 12), Tm("starttime", 5), Tm("endtime", 5), N("rate", 12),
         S("tuom", 4), S("cash", 1), N("ot_hrs", 5), S("app_record_id", 40),
         S("u_namenew", 10), new("u_entdtnew", "U_ENTDTNEW", Kind.Date, 0), S("dtag", 1), S("o_usernew", 40), S("t_idnew", 40),
+        // the phone's local date-time at the moment of entry (not of upload), yyyy-MM-ddTHH:mm:ss. Required from phones that logged in with
+        // POST /auth/login (the date rule is measured from it); older APKs leave it out and U_ENTDT stays the server time.
+        new("u_entdt", "U_ENTDT", Kind.DateTime, 0),
     };
 
     static readonly HashSet<string> Required = new() { "rectype", "transdate", "ecode", "app_record_id" };
     static readonly Regex TimeRx = new(@"^([01]?\d|2[0-3]):[0-5]\d$", RegexOptions.Compiled);
     static readonly string[] DateFormats = { "yyyy-MM-dd", "yyyy-MM-dd'T'HH:mm:ss", "dd-MMM-yyyy", "dd-MMM-yy HH:mm:ss" };
+    static readonly string[] DateTimeFormats = { "yyyy-MM-dd'T'HH:mm:ss", "yyyy-MM-dd'T'HH:mm", "yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd'T'HH:mm:ss.fff" };
+
+    // The agreed date rule for one parsed row: U_ENTDT - maxDaysBack <= TRANSDATE <= U_ENTDT (dates only), and U_ENTDT not ahead of the server.
+    // Rows without U_ENTDT (older APKs) are not checked. maxDaysBack < 0 = rule off.
+    public static List<string> DateRule(Dictionary<string, object?> values, int maxDaysBack, DateTime serverNow)
+    {
+        var errors = new List<string>();
+        if (maxDaysBack < 0 || values.GetValueOrDefault("U_ENTDT") is not DateTime mobile) return errors;
+        if (TransactionDateRule.ClockAhead(mobile, serverNow) is { } ahead) errors.Add(ahead);
+        if (values.GetValueOrDefault("TRANSDATE") is DateTime td && TransactionDateRule.Check(td, mobile, maxDaysBack) is { } bad) errors.Add(bad);
+        return errors;
+    }
 
     // checks one row and turns it into column values; returns the errors (empty = fine). forceMcid: when set, MCID is always that value.
-    public static List<string> Parse(JsonObject row, out Dictionary<string, object?> values, string? forceMcid = null)
+    // requireEntryTime: u_entdt must be sent (phones that logged in with the new login).
+    public static List<string> Parse(JsonObject row, out Dictionary<string, object?> values, string? forceMcid = null, bool requireEntryTime = false)
     {
         var errors = new List<string>();
         values = new Dictionary<string, object?>();
@@ -48,7 +64,7 @@ public static class ImportEyeParser
             text = text?.Trim();
             if (string.IsNullOrEmpty(text))
             {
-                if (Required.Contains(c.Json)) errors.Add($"{c.Json}: required.");
+                if (Required.Contains(c.Json) || (requireEntryTime && c.Json == "u_entdt")) errors.Add($"{c.Json}: required.");
                 else if (c.Kind == Kind.Number) values[c.Column] = 0m;   // numeric field null / empty / not sent is stored as 0
                 continue;
             }
@@ -66,6 +82,10 @@ public static class ImportEyeParser
                 case Kind.Date:
                     if (!DateTime.TryParseExact(text, DateFormats, CultureInfo.InvariantCulture, DateTimeStyles.None, out var d)) errors.Add($"{c.Json}: use yyyy-MM-dd.");
                     else values[c.Column] = d.Date;
+                    break;
+                case Kind.DateTime:
+                    if (!DateTime.TryParseExact(text, DateTimeFormats, CultureInfo.InvariantCulture, DateTimeStyles.None, out var dt)) errors.Add($"{c.Json}: use yyyy-MM-ddTHH:mm:ss.");
+                    else values[c.Column] = dt;
                     break;
                 case Kind.Number:
                     if (!decimal.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var n)) { errors.Add($"{c.Json}: not a number."); break; }

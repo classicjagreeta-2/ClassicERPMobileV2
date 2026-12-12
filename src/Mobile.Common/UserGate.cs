@@ -2,13 +2,16 @@ namespace Mobile.Common;
 
 // The two checks API 2 makes at the customer's end, after API 1 has accepted the phone and before it hands out its own token:
 //   1. the ERP user is valid     -> the 'user-login' item   (USER_JAG: user column first, optional role filter)
-//   2. the user has access here  -> the 'user-schema-link' item (USER_SCHEMA_LINK: a row for this user, for this company's LOCA / UNIT)
+//   2. the user's units          -> the 'user-schema-link' item (USER_SCHEMA_LINK: no rows = all units, rows = those units)
 // Pure functions (no database) so they can be unit-tested. Only validated identifiers go into the SQL text; every value is a bind variable.
 // A company whose item is missing or ACTIVE = 'N' simply skips that check (e.g. a company with no ERP users).
 //
 // user-login       column 1 = the user column; FILTER_COLUMN / FILTER_VALUES = allowed roles (e.g. USER_ROLE IN CL, SU).
-// user-schema-link UNIT_FILTER = Y  -> the row must be for the company's LOCA (and UNIT in MVC);  FILTER_COLUMN / FILTER_VALUES = module (MODULE_CODE GP).
-//                  OPTIONS  UserColumn=USER_ORA (default)   AllowColumn=API_ALLOW;AllowValues=1  (the column that says "may use the mobile app").
+// user-schema-link rows for the user, the phone's LOCA and the module (FILTER_COLUMN / FILTER_VALUES, MODULE_CODE GP). Agreed 08-Dec-2026:
+//                  no rows = the user may use every unit; rows = only their UNITs (MVC: the phone's UNIT must be one of them).
+//                  OPTIONS  UserColumn=USER_ORA  UnitColumn=UNIT  LocaColumn=LOCA (empty = no LOCA filter)
+//                           AllowColumn=API_ALLOW;AllowValues=1  (the column that says "may use the mobile app").
+// user-login OPTIONS for the phone login: PasswordColumn, PasswordFormat (PasswordCheck), PhoneColumn=PHONE_ID, PhoneFormat=Hmac.
 public static class UserGate
 {
     public const string UserLogin = "user-login", SchemaLink = "user-schema-link";
@@ -34,10 +37,77 @@ public static class UserGate
         return new BuiltQuery($"SELECT COUNT(*) FROM {Table(login, row)} WHERE {string.Join(" AND ", where)}", binds);
     }
 
-    // 2. does this user have a link row for this company (LOCA / UNIT, module, "allowed" column)?
-    public static BuiltQuery BuildAccess(MasterItem link, ControlRow row, string user, ISet<string>? tableColumns = null)
+    // ---- phone login (user-login OPTIONS PasswordColumn / PasswordFormat / PhoneColumn / PhoneFormat) ----
+    // The password is always checked like the ERP's own sign-in (ClassicERPCoreAPI UserService.Authenticate): USER_JAG.ACCESS_STR,
+    // decoded with the key made from USER_ORA (PasswordCheck "ClassicErp"). Fixed on purpose: OPTIONS PasswordColumn / PasswordFormat
+    // are ignored, so no setting can point it at another column (REMARKS and PASSWORD are never used).
+    public const string ErpPasswordColumn = "ACCESS_STR", ErpPasswordFormat = "ClassicErp";
+    public static string PasswordColumn(MasterItem login) => ErpPasswordColumn;
+    public static string PasswordFormat(MasterItem login) => ErpPasswordFormat;
+    public static string PhoneColumn(MasterItem login) => Ident.Need(login.Opt("PhoneColumn", "PHONE_ID"), "PhoneColumn of " + login.ItemKey);
+    public static string PhoneFormat(MasterItem login) => login.Opt("PhoneFormat", "Hmac");
+
+    // Items that are never served to phones as masters: the user list once it is used by the server-side phone login (PasswordColumn or
+    // PhoneColumn set in its OPTIONS) - so the users, their phone values or any password column never reach a phone.
+    public static bool IsHiddenMaster(MasterItem m) => m.ItemKey.Equals(UserLogin, StringComparison.OrdinalIgnoreCase) &&
+        (m.Opt("PasswordColumn", "").Length > 0 || m.Opt("PhoneColumn", "").Length > 0);
+
+    // the stored password of the user (role filter applied); no row = unknown user. The password is only ever compared, never returned.
+    public static BuiltQuery BuildPassword(MasterItem login, ControlRow row, string user)
+    {
+        MasterQuery.Validate(login, row);
+        if (login.Columns.Count == 0) throw new InvalidOperationException(login.ItemKey + " has no user column");
+        var pwd = PasswordColumn(login);
+        var binds = new Dictionary<string, object?> { ["u"] = user };
+        var where = new List<string> { $"UPPER(TRIM({login.Columns[0]})) = UPPER(:u)" };
+        AddFilter(login, where, binds);
+        // the user column as stored comes back too: the ClassicErp method makes its key from it
+        return new BuiltQuery($"SELECT {pwd}, {login.Columns[0]} FROM {Table(login, row)} WHERE {string.Join(" AND ", where)}", binds);
+    }
+
+    // the users the phone is registered for in USER_JAG (phone column = stored value of this phone; no role filter): none = not registered
+    public static BuiltQuery BuildPhoneUsers(MasterItem login, ControlRow row, string storedPhone)
+    {
+        MasterQuery.Validate(login, row);
+        if (login.Columns.Count == 0) throw new InvalidOperationException(login.ItemKey + " has no user column");
+        var col = PhoneColumn(login);
+        return new BuiltQuery($"SELECT DISTINCT UPPER(TRIM({login.Columns[0]})) FROM {Table(login, row)} " +
+                              $"WHERE UPPER(REPLACE(REPLACE(REPLACE(TRIM({col}), ' ', ''), '-', ''), ':', '')) = :ph",
+            new Dictionary<string, object?> { ["ph"] = storedPhone });
+    }
+
+    // every data call of a phone that logged in with POST /auth/login: the user is still in USER_JAG (role filter) AND this phone is still
+    // registered for that user. One COUNT(*); 0 = refused.
+    public static BuiltQuery BuildStillRegistered(MasterItem login, ControlRow row, string user, string storedPhone)
+    {
+        MasterQuery.Validate(login, row);
+        if (login.Columns.Count == 0) throw new InvalidOperationException(login.ItemKey + " has no user column");
+        var col = PhoneColumn(login);
+        var binds = new Dictionary<string, object?> { ["u"] = user, ["ph"] = storedPhone };
+        var where = new List<string> { $"UPPER(TRIM({login.Columns[0]})) = UPPER(:u)",
+                                       $"UPPER(REPLACE(REPLACE(REPLACE(TRIM({col}), ' ', ''), '-', ''), ':', '')) = :ph" };
+        AddFilter(login, where, binds);
+        return new BuiltQuery($"SELECT COUNT(*) FROM {Table(login, row)} WHERE {string.Join(" AND ", where)}", binds);
+    }
+
+    // 2. the UNITs the user's link rows allow, for the phone's LOCA and the mobile module (agreed rule: no rows = all units).
+    //    OPTIONS UnitColumn=UNIT, LocaColumn=LOCA (empty = no LOCA filter), UserColumn=USER_ORA, AllowColumn / AllowValues.
+    public static BuiltQuery BuildUnits(MasterItem link, ControlRow row, string user)
     {
         MasterQuery.Validate(link, row);
+        var unitCol = Ident.Need(link.Opt("UnitColumn", "UNIT"), "UnitColumn of " + link.ItemKey);
+        var locaCol = link.Options.TryGetValue("LocaColumn", out var lc) ? lc.Trim() : "LOCA";
+        var (where, binds) = LinkWhere(link, user);
+        if (locaCol.Length > 0 && !string.IsNullOrWhiteSpace(row.Loca))
+        {
+            Ident.Need(locaCol, "LocaColumn of " + link.ItemKey);
+            where.Add($"UPPER(TRIM({locaCol})) = UPPER(:loca)"); binds["loca"] = row.Loca.Trim();
+        }
+        return new BuiltQuery($"SELECT DISTINCT TRIM({unitCol}) FROM {Table(link, row)} WHERE {string.Join(" AND ", where)}", binds);
+    }
+
+    static (List<string> Where, Dictionary<string, object?> Binds) LinkWhere(MasterItem link, string user)
+    {
         var userCol = link.Opt("UserColumn", "USER_ORA");
         Ident.Need(userCol, "UserColumn of " + link.ItemKey);
         var binds = new Dictionary<string, object?> { ["u"] = user };
@@ -53,7 +123,6 @@ public static class UserGate
             for (var i = 0; i < values.Length; i++) { names.Add(":a" + i); binds["a" + i] = values[i]; }
             where.Add($"TRIM(TO_CHAR({allowCol})) IN ({string.Join(", ", names)})");
         }
-        foreach (var (col, bind, value) in MasterQuery.Scope(link, row, tableColumns)) { where.Add($"{col} = :{bind}"); binds[bind] = value; }
-        return new BuiltQuery($"SELECT COUNT(*) FROM {Table(link, row)} WHERE {string.Join(" AND ", where)}", binds);
+        return (where, binds);
     }
 }

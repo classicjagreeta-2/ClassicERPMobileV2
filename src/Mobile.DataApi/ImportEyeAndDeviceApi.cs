@@ -29,7 +29,10 @@ public static class ImportEyeApi
             var (err, by) = await AppUser(c, ctx, open, ct); if (err != null) return err;
             var maxRows = Math.Clamp(item.OptInt("MaxRows", 500), 1, 5000);
             var skipDup = item.OptBool("SkipDuplicates", true);
-            var mcid = item.Opt("ForceMcid", "");
+            // MCID: ForceMcid wins; otherwise the phone's machine code from M_MACHINE, sealed in the token at login (never the phone's own value)
+            var mcid = item.Opt("ForceMcid", "") is { Length: > 0 } fm ? fm : ctx.Token?.MachineCode ?? "";
+            // the agreed date rule: U_ENTDT - MaxDaysBack <= TRANSDATE <= U_ENTDT (default 5 days; MaxDaysBack=-1 switches it off)
+            var maxBack = item.OptInt("MaxDaysBack", 5);
             var seq = item.Opt("Sequence", "");
             if (seq != "" && !Ident.IsValid(seq)) return Fail(500, "The request could not be completed.");
 
@@ -40,7 +43,8 @@ public static class ImportEyeApi
             for (var i = 0; i < items.Count; i++)
             {
                 if (items[i] is not JsonObject o) { errors.Add(new { row = i + 1, errors = new[] { "must be an object." } }); continue; }
-                var errs = ImportEyeParser.Parse(o, out var values, mcid);
+                var errs = ImportEyeParser.Parse(o, out var values, mcid, requireEntryTime: ctx.IsPhoneLogin);
+                if (errs.Count == 0) errs.AddRange(ImportEyeParser.DateRule(values, maxBack, DateTime.Now));
                 if (errs.Count > 0) errors.Add(new { row = i + 1, errors = errs }); else rows.Add(values);
             }
             if (errors.Count > 0) return Results.Json(new { success = false, message = "Nothing was saved. Fix the rows listed.", errors }, statusCode: 400);
@@ -71,8 +75,10 @@ public static class ImportEyeApi
                 foreach (var r in rows)
                 {
                     if (skipDup && await FindSameKey(con, tx, ctx, item, table, r, ct) is { } old) { ids.Add(old); dups.Add(ids.Count); continue; }
-                    var cols = new List<string> { "U_NAME", "U_ENTDT", "O_USER", "T_ID" };
-                    var vals = new List<string> { ":u_name", "SYSDATE", ":o_user", ":t_id" };
+                    // U_ENTDT = the phone's date-time at entry (u_entdt); older APKs that do not send it get the server time as before
+                    var cols = new List<string> { "U_NAME", "O_USER", "T_ID" };
+                    var vals = new List<string> { ":u_name", ":o_user", ":t_id" };
+                    if (!r.ContainsKey("U_ENTDT")) { cols.Insert(1, "U_ENTDT"); vals.Insert(1, "SYSDATE"); }
                     if (seq != "") { cols.Insert(0, "ID"); vals.Insert(0, $"{MasterQuery.Schema(item, ctx.Row)}.{seq}.NEXTVAL"); }
                     using var cmd = con.CreateCommand(); cmd.Transaction = tx; cmd.BindByName = true;
                     cmd.Parameters.Add("u_name", OracleDbType.Varchar2).Value = by.Length > 10 ? by[..10] : by;
@@ -86,6 +92,7 @@ public static class ImportEyeApi
                         p.Value = v; n++;
                     }
                     ctx.AddScopeColumns(cmd, item, cols, vals);   // MVC: LOCA / UNIT from the control row
+                    ctx.AddStamps(cmd, item, cols, vals, by);     // PHONE_ID / APP_USER from the token (where IMPORT_EYE has them)
                     cmd.CommandText = $"INSERT INTO {table} ({string.Join(", ", cols)}) VALUES ({string.Join(", ", vals)}) RETURNING ID INTO :rid";
                     var rid = cmd.Parameters.Add("rid", OracleDbType.Int64, System.Data.ParameterDirection.Output);
                     try { await cmd.ExecuteNonQueryAsync(ct); }
@@ -124,45 +131,5 @@ public static class ImportEyeApi
         ctx.BindScope(c, item);
         var id = await c.ExecuteScalarAsync(ct);
         return id is null or DBNull ? null : Convert.ToInt64(id.ToString());
-    }
-}
-
-// GET /mobile/v1/auth/device-check?username=<user>[&deviceId=<this phone>]
-//   allowed = false when the user has 2+ different device ids, or (deviceId sent) one that is not this phone's. Device ids are never returned.
-// Table / columns come from the 'device-check' item (COLUMN_LIST = user column, device column). Without that item: allowed only for the
-// MOBILE_CONTROL login in the token (the phone itself was checked against M_MACHINE when the token was issued).
-public static class DeviceCheckApi
-{
-    public static void Map(RouteGroupBuilder v1, Func<ControlRow, OracleConnection> open, ILogger log)
-    {
-        v1.MapGet("/auth/device-check", (HttpContext c, string? username, string? deviceId) => Guard(log, "device check", async () =>
-        {
-            var ctx = (Ctx)c.Items["ctx"]!; var ct = c.RequestAborted;
-            var item = ctx.Item("device-check");
-            username = username?.Trim(); deviceId = deviceId?.Trim();
-            if (string.IsNullOrEmpty(username) || username.Length > 60) return Fail(400, "username is required (up to 60 characters).");
-            if (deviceId is { Length: > 100 }) return Fail(400, "deviceId is too long.");
-            // no device-check item (missing or ACTIVE = 'N'): MOBILE_CONTROL + M_MACHINE only. The phone was already checked against
-            // M_MACHINE when it got this API 2 token, so the only question left is whether username is the company's mobile login.
-            if (item == null || item.Columns.Count < 2)
-            {
-                if (string.IsNullOrEmpty(ctx.Row.UserId)) return Fail(401, "Sign in to API 1 again (this sign-in does not name the mobile login).");
-                return username.Equals(ctx.Row.UserId, StringComparison.OrdinalIgnoreCase)
-                    ? Results.Json(new { success = true, allowed = true, deviceCount = 1 })
-                    : Results.Json(new { success = true, allowed = false, reason = "NOT_MOBILE_LOGIN", message = "This user is not the company's mobile login. Login is not allowed.", deviceCount = 0 });
-            }
-            var (uc, dc) = (item.Columns[0], item.Columns[1]);
-            using var con = open(ctx.Row); await con.OpenAsync(ct);
-            using var cmd = con.CreateCommand(); cmd.BindByName = true;
-            cmd.CommandText = $"SELECT DISTINCT TRIM({dc}) FROM {ctx.Table(item)} WHERE UPPER(TRIM({uc})) = UPPER(:u) AND TRIM({dc}) IS NOT NULL";
-            cmd.Parameters.Add("u", OracleDbType.Varchar2).Value = username;
-            var devices = new List<string>();
-            using (var rd = await cmd.ExecuteReaderAsync(ct)) while (await rd.ReadAsync(ct)) devices.Add(rd.GetString(0));
-            if (devices.Count > 1)
-                return Results.Json(new { success = true, allowed = false, reason = "MULTIPLE_DEVICES", message = "This user is registered on more than one device. Login is not allowed.", deviceCount = devices.Count });
-            if (!string.IsNullOrEmpty(deviceId) && devices.Count == 1 && !string.Equals(devices[0], deviceId, StringComparison.OrdinalIgnoreCase))
-                return Results.Json(new { success = true, allowed = false, reason = "DEVICE_MISMATCH", message = "This user is registered on a different device. Login is not allowed.", deviceCount = 1 });
-            return Results.Json(new { success = true, allowed = true, deviceCount = devices.Count });
-        }));
     }
 }

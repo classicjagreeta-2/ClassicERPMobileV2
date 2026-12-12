@@ -70,6 +70,12 @@ public class ClientConfig
     // the ERP user API 2 has checked at the customer's end (user-login / user-schema-link) when it issued this token. Set only by API 2
     // (API 1's sign-in token never has it); null = the company has no ERP user check. API 2 re-checks it at every refresh.
     public string? AppUser { get; set; }
+    // Phone activation (08-Dec-2026). PhoneId: the normalised Phone ID of a per-phone MOBILE_CONTROL row, sealed by API 1; API 2 takes the
+    // phone from here, never from a value sent by the phone. Null = a company-login token (old flow).
+    public string? PhoneId { get; set; }
+    // set by API 2's login: the machine code of the phone in M_MACHINE, and the units the user may use ("ALL" = every unit of the LOCA)
+    public string? MachineCode { get; set; }
+    public List<string>? Units { get; set; }
     public long Iat { get; set; }
     public long Exp { get; set; }                      // unix seconds
 
@@ -78,22 +84,6 @@ public class ClientConfig
         CtrlId = CtrlId, UserId = User ?? "", ClientName = Company, Loca = Loca, Unit = string.IsNullOrWhiteSpace(Unit) ? null : Unit, MainUnit = MainUnit, DocYear = DocYear,
         SchemaName = Schema, ConfigTable = "MOBILE_MASTER_CONFIG", Active = true, ActiveDate = ValidFrom, Validity = ValidTo
     };
-}
-
-// Who is named as the signed-in user on face / consent / attendance calls (header x-app-user), when the company has NO 'user-login'
-// list: the MOBILE_CONTROL login from the token. The header may be left out; if it is sent it must be that same login.
-public static class ControlLoginUser
-{
-    // (null, user) = fine; (status + message, "") = refuse
-    public static ((int Status, string Message)? Error, string By) Resolve(string? header, string? controlUser)
-    {
-        var login = controlUser?.Trim() ?? "";
-        if (login.Length == 0) return ((401, "Sign in to API 1 again (this sign-in does not name the mobile login)."), "");
-        var sent = header?.Trim() ?? "";
-        if (sent.Length > 0 && !sent.Equals(login, StringComparison.OrdinalIgnoreCase))
-            return ((403, $"Only the mobile login {login} may use this app. Send x-app-user: {login}, or leave it out."), "");
-        return (null, login);
-    }
 }
 
 public class ConfigSealer

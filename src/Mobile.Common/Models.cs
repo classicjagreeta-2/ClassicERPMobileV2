@@ -32,6 +32,17 @@ public class ControlRow
     public DateTime? ActiveDate { get; set; }
     public DateTime? Validity { get; set; }
 
+    // ---- per-phone rows (sql\14_phone_activation.sql): one MOBILE_CONTROL row per activated phone ----
+    // A phone row = USER_ID blank and PHONE_ID filled (company rows always have a USER_ID login). PhoneKey = PHONE_ID as letters and
+    // digits only, upper case: the value every lookup compares (no column of its own; PHONE_ID of a phone row is stored that way).
+    public string? PhoneKey => IsPhoneRow ? DeviceRepository.DeviceKey(PhoneId!) : null;
+    public string? SecretHash { get; set; }         // SHA-256 of the phone's secret key; null = not collected yet
+    public DateTime? LastRenewed { get; set; }
+    public DateTime? ActivatedOn { get; set; }
+    public string? ActivatedBy { get; set; }
+    public string? ApkRelease { get; set; }
+    public bool IsPhoneRow => string.IsNullOrWhiteSpace(UserId) && !string.IsNullOrWhiteSpace(PhoneId);
+
     // UNIT blank -> old VB app (no unit filter); UNIT filled -> MVC app (filtered by LOCA + UNIT)
     public AppMode Mode => string.IsNullOrWhiteSpace(Unit) ? AppMode.VB : AppMode.MVC;
 

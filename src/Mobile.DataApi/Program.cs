@@ -1,4 +1,4 @@
-﻿using System.Collections.Concurrent;
+using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -8,16 +8,19 @@ using Mobile.DataApi;
 using Oracle.ManagedDataAccess.Client;
 
 // API 2 - runs on each client server (the IP:Hosted_port the phone was given). It has NO central database.
-// 1. POST /mobile/v1/auth/token  headers x-api-key (this server's API 2 key, given to the app as appConfig.api2.apiKey) and
-//    x-signin-token (appConfig.auth.token from API 1). Both must be right; API 2 then issues ITS OWN access token ("a2.").
-// 2. Every other call carries that API 2 token (Authorization: Bearer <a2 token>): it says which company / mode / LOCA-UNIT / schema the
-//    phone serves, but holds no database connection. API 2 connects to the client's database with the login in ITS OWN settings below,
-//    reads the master setup table (MOBILE_MASTER_CONFIG) and fetches the data it describes.
+// 1. POST /mobile/v1/auth/login  headers x-api-key (this server's API 2 key = appConfig.api2.apiKey), x-signin-token (appConfig.auth.token
+//    from API 1) and x-device-id; body userId + password. API 2 checks the phone and the user and issues ITS OWN access token ("a2.").
+// 2. Every other call carries that API 2 token (Authorization: Bearer <a2 token>): it says which company / mode / LOCA-UNIT / schema, the
+//    phone and the logged-in user, but holds no database connection. API 2 connects to the client's database with the login in ITS OWN
+//    settings below, reads the master setup table (MOBILE_MASTER_CONFIG) and fetches the data it describes.
+// Removed 09-Dec-2026 (older app only): POST /mobile/v1/auth/token (header x-app-user), GET /mobile/v1/auth/device-check and
+// DataApi__AllowHeaderUser. A token without a phone (from the older app) is refused: log in again.
 // Settings (environment variables preferred):
 //   DataApi__ConfigKey      the SAME key as Gateway__ConfigKey (>= 32 characters)
 //   DataApi__ApiKey         this server's API 2 key (16+ characters); the same value goes into MOBILE_CONTROL.API2_KEY of its companies
 //   DataApi__TokenHours     how long one API 2 token / refresh lasts (default 24)
-//   DataApi__SignInMaxDays  how often the phone must sign in to API 1 again; API 2 refreshes on its own until then (default 30)
+//   DataApi__SignInMaxDays  how often the phone must sign in to API 1 again; API 2 refreshes on its own until then (default 90)
+//   DataApi__PhoneIdKey     phone login: the client's own key (32+ characters) for the encrypted Phone ID in USER_JAG (sql\15_client_phone_login.sql)
 //   DataApi__DbService      Oracle service name of the client database (required)
 //   DataApi__DbUser         database user (required);  DataApi__DbPassword  its password (required)
 //   DataApi__DbHost         Oracle host as seen from THIS server (default localhost);  DataApi__DbPort  (default 1521)
@@ -30,7 +33,10 @@ var sealer = new ConfigSealer(cfg["ConfigKey"] ?? "", ConfigSealer.Api2Access); 
 var api2Key = (cfg["ApiKey"] ?? "").Trim();
 // API 2's own token: each refresh gives tokenHours more, but the phone must sign in to API 1 again every signInMaxDays
 var tokenHours = double.TryParse(cfg["TokenHours"], System.Globalization.CultureInfo.InvariantCulture, out var th) && th is >= 1 and <= 24 * 7 ? th : 24;
-var signInMaxDays = int.TryParse(cfg["SignInMaxDays"], out var sd) && sd is >= 1 and <= 365 ? sd : 30;
+var signInMaxDays = int.TryParse(cfg["SignInMaxDays"], out var sd) && sd is >= 1 and <= 365 ? sd : 90;
+var phoneIdKey = (cfg["PhoneIdKey"] ?? "").Trim();
+if (phoneIdKey.Length is > 0 and < PhoneIds.MinKeyLength) throw new InvalidOperationException($"DataApi:PhoneIdKey must be at least {PhoneIds.MinKeyLength} characters.");
+var loginGate = new FailGate();   // wrong passwords per user + phone: 5 = locked 15 minutes
 if (api2Key.Length is > 0 and < 16) throw new InvalidOperationException("DataApi:ApiKey must be at least 16 characters.");
 string Need(string k) => string.IsNullOrWhiteSpace(cfg[k]) ? throw new InvalidOperationException($"DataApi:{k} is not set.") : cfg[k]!.Trim();
 var dbHost = string.IsNullOrWhiteSpace(cfg["DbHost"]) ? "localhost" : cfg["DbHost"]!.Trim();
@@ -50,7 +56,7 @@ if (swagger)
     {
         o.OperationFilter<AppUserHeader>();
         o.AddSecurityDefinition("Bearer", new Microsoft.OpenApi.Models.OpenApiSecurityScheme
-        { Type = Microsoft.OpenApi.Models.SecuritySchemeType.Http, Scheme = "bearer", Description = "API 2's access token: the \"token\" returned by POST /mobile/v1/auth/token" });
+        { Type = Microsoft.OpenApi.Models.SecuritySchemeType.Http, Scheme = "bearer", Description = "API 2's access token: the \"token\" returned by POST /mobile/v1/auth/login" });
         o.AddSecurityRequirement(new Microsoft.OpenApi.Models.OpenApiSecurityRequirement
         {{ new Microsoft.OpenApi.Models.OpenApiSecurityScheme { Reference = new Microsoft.OpenApi.Models.OpenApiReference { Type = Microsoft.OpenApi.Models.ReferenceType.SecurityScheme, Id = "Bearer" } }, Array.Empty<string>() }});
     });
@@ -102,6 +108,21 @@ ISet<string> ScopeColumns(MasterItem m, ControlRow row) => scopeCols.GetOrAdd(Ma
     return set;
 });
 
+// which of PHONE_ID / APP_USER a transaction table has (only those are stamped); read once per table
+var stampCols = new ConcurrentDictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
+ISet<string> StampColumns(MasterItem m, ControlRow row) => stampCols.GetOrAdd(MasterQuery.Schema(m, row) + "." + m.Table, _ =>
+{
+    using var con = new OracleConnection(connString); con.Open();
+    using var c = con.CreateCommand(); c.BindByName = true;
+    c.CommandText = "SELECT COLUMN_NAME FROM ALL_TAB_COLUMNS WHERE OWNER = UPPER(:o) AND TABLE_NAME = UPPER(:t) AND COLUMN_NAME IN ('PHONE_ID','APP_USER')";
+    c.Parameters.Add("o", OracleDbType.Varchar2).Value = MasterQuery.Schema(m, row);
+    c.Parameters.Add("t", OracleDbType.Varchar2).Value = m.Table;
+    var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+    using var r = c.ExecuteReader(); while (r.Read()) set.Add(r.GetString(0));
+    return set;
+});
+Ctx NewCtx(ControlRow row, List<MasterItem> items, ClientConfig? token = null) => new(row, items, m => ScopeColumns(m, row), token, m => StampColumns(m, row));
+
 static void Bind(OracleCommand cmd, Dictionary<string, object?> binds)
 {
     foreach (var (k, v) in binds) cmd.Parameters.Add(k, OracleDbType.Varchar2).Value = v ?? DBNull.Value;
@@ -119,7 +140,7 @@ v1.AddEndpointFilter(async (ctx, next) =>
         // reason: "token-expired" = get a new token from API 1 silently and retry; "token-invalid" = sign in to API 1 again
         return Results.Json(new { success = false, reason = problem == "expired" ? "token-expired" : "token-invalid", message = problem == "expired"
             ? "The API 2 token has expired. Renew it with POST /mobile/v1/auth/refresh (no API 1 needed)."
-            : "Send API 2's token (from POST /mobile/v1/auth/token) as Authorization: Bearer <token>." }, statusCode: 401);
+            : "Send API 2's token (from POST /mobile/v1/auth/login) as Authorization: Bearer <token>." }, statusCode: 401);
     ControlRow row; List<MasterItem> items;
     try { (row, items) = await Load(config, blob!, http.RequestAborted); }
     catch (Exception ex) when (ex is not OperationCanceledException)
@@ -127,20 +148,25 @@ v1.AddEndpointFilter(async (ctx, next) =>
         log.LogError(ex, "Could not read the master setup of control {Id} from its database", config.CtrlId);
         return Results.Json(new { success = false, message = "This company's database could not be reached, or its MOBILE_MASTER_CONFIG table is missing." }, statusCode: 503);
     }
-    http.Items["row"] = row; http.Items["items"] = items; http.Items["tokenUser"] = config.AppUser;
-    http.Items["ctx"] = new Ctx(row, items, m => ScopeColumns(m, row));
+    http.Items["row"] = row; http.Items["items"] = items; http.Items["token"] = config;
+    var ctx0 = NewCtx(row, items, config);
+    http.Items["ctx"] = ctx0;
+    // only tokens of a phone that logged in with /auth/login (the older app's tokens, without a phone or user, are refused).
+    // USER_JAG is checked on EVERY call (user still there, this phone still registered for the user), so removing either at the client
+    // cuts the phone off at once, not only at the next refresh.
+    if (string.IsNullOrEmpty(config.PhoneId) || string.IsNullOrEmpty(config.AppUser))
+        return Results.Json(new { success = false, reason = "login-required", message = "Log in again (POST /mobile/v1/auth/login)." }, statusCode: 401);
+    if (phoneIdKey.Length == 0)
+        return Results.Json(new { success = false, reason = "login-not-set-up", message = "Phone login is not set up on this server (DataApi__PhoneIdKey)." }, statusCode: 503);
+    if (await UserGateApi.StillRegistered(config.AppUser, config.PhoneId, phoneIdKey, ctx0, Open, log, http.RequestAborted) is { } gone) return gone;
     return await next(ctx);
 });
 
 app.MapGet("/health", () => Results.Json(new { status = "ok", service = "Mobile.DataApi" }));
 
-// POST /mobile/v1/auth/token   headers: x-api-key (API 2 key = appConfig.api2.apiKey), x-signin-token (appConfig.auth.token from API 1),
-//                              x-device-id (this phone)
-// Returns API 2's own access token for the same company, valid until the sign-in token expires. Outside the v1 group: it is the one
-// call that does not need an API 2 token yet.
 // Machine check: when the company has an active 'machine' item (OP_TYPE CONTROL, e.g. table M_MACHINE, COLUMN_LIST = device column,
-// machine code column, name column), the phone must be in that table for the company's LOCA (+ UNIT in MVC). The office registers
-// phones there; an unknown phone gets 403 device-not-registered with its id, so it can be given to the office.
+// machine code column, name column), the phone must be in that table for the company's LOCA (+ UNIT in MVC). Classic Staff Master
+// registers phones there; an unknown phone gets 403 device-not-registered with its id.
 // header x-api-key must be this server's API 2 key; null = fine, otherwise the reply to send
 IResult? KeyRefused(HttpContext c, string call)
 {
@@ -153,7 +179,7 @@ IResult? KeyRefused(HttpContext c, string call)
 
 // the phone (header x-device-id) must be in the customer's machine master when the company has the 'machine' item.
 // Returns (reply to send, null) when refused, or (null, machine) when fine (machine = null if the company has no machine check).
-async Task<(IResult? Refused, object? Machine)> MachineCheck(HttpContext c, ClientConfig config, string blob)
+async Task<(IResult? Refused, Machine? Machine)> MachineCheck(HttpContext c, ClientConfig config, string blob)
 {
     var device = c.Request.Headers["x-device-id"].ToString().Trim();
     try
@@ -163,13 +189,18 @@ async Task<(IResult? Refused, object? Machine)> MachineCheck(HttpContext c, Clie
         if (mi == null) return (null, null);
         if (device.Length is 0 or > 60) return (Results.Json(new { success = false, message = "Send this phone's device id in header x-device-id." }, statusCode: 400), null);
         MasterQuery.Validate(mi, row);
+        // M_MACHINE.PHONE_ID holds the phone ENCRYPTED like USER_JAG (HMAC with DataApi__PhoneIdKey); machine OPTIONS PhoneFormat=Plain = in clear
+        var format = mi.Opt("PhoneFormat", "Hmac");
+        var plain = format.Equals("Plain", StringComparison.OrdinalIgnoreCase);
+        if (!plain && phoneIdKey.Length == 0)
+            return (Results.Json(new { success = false, reason = "login-not-set-up", message = "Phone login is not set up on this server (DataApi__PhoneIdKey)." }, statusCode: 503), null);
         string devCol = mi.Columns.ElementAtOrDefault(0) ?? "PHONE_ID", codeCol = mi.Columns.ElementAtOrDefault(1) ?? "CODE", nameCol = mi.Columns.ElementAtOrDefault(2) ?? codeCol;
-        var ctx = new Ctx(row, items, m => ScopeColumns(m, row));
+        var ctx = NewCtx(row, items);
         using var con = Open(row); await con.OpenAsync(c.RequestAborted);
         using var cmd = con.CreateCommand(); cmd.BindByName = true;
         cmd.CommandText = $"SELECT TRIM({codeCol}), TRIM({nameCol}) FROM {ctx.Table(mi)} " +
                           $"WHERE UPPER(REPLACE(REPLACE(REPLACE(TRIM({devCol}), ' ', ''), '-', ''), ':', '')) = :dev{ctx.ScopeSql(mi)}";
-        cmd.Parameters.Add("dev", OracleDbType.Varchar2).Value = new string(device.Where(ch => ch is not (' ' or '-' or ':')).ToArray()).ToUpperInvariant();
+        cmd.Parameters.Add("dev", OracleDbType.Varchar2).Value = PhoneIds.Stored(device, plain ? "Plain" : "Hmac", phoneIdKey);
         ctx.BindScope(cmd, mi);
         using var rd = await cmd.ExecuteReaderAsync(c.RequestAborted);
         if (!await rd.ReadAsync(c.RequestAborted))
@@ -179,7 +210,7 @@ async Task<(IResult? Refused, object? Machine)> MachineCheck(HttpContext c, Clie
             return (Results.Json(new { success = false, reason = "device-not-registered", deviceId = device,
                 message = $"This phone is not registered for {where}. Give its device id ({device}) to the office to enter in the machine master." }, statusCode: 403), null);
         }
-        return (null, new { code = rd.IsDBNull(0) ? null : rd.GetString(0), name = rd.IsDBNull(1) ? null : rd.GetString(1) });
+        return (null, new Machine(rd.IsDBNull(0) ? null : rd.GetString(0), rd.IsDBNull(1) ? null : rd.GetString(1)));
     }
     catch (Exception ex) when (ex is not OperationCanceledException)
     {
@@ -188,48 +219,73 @@ async Task<(IResult? Refused, object? Machine)> MachineCheck(HttpContext c, Clie
     }
 }
 
-// the customer-end user check for the token and refresh calls: header x-app-user (or the user already sealed in the token) must be in the
-// company's user-login table and have a row in its user-schema-link. (null, null) = the company has no such items: go ahead as before.
-async Task<(IResult? Refused, string? User)> UserCheck(HttpContext c, ClientConfig config, string blob, string? tokenUser)
+// (POST /mobile/v1/auth/token, the older app's sign-in with header x-app-user, was removed 09-Dec-2026: use POST /mobile/v1/auth/login)
+
+// the phone named in x-device-id must be the one sealed in the token (by API 1, from MOBILE_CONTROL); null = same phone
+IResult? PhoneMismatch(HttpContext c, ClientConfig config)
 {
-    var (bad, user) = UserGateApi.Pick(c, tokenUser);
-    if (bad != null) return (bad, null);
-    try
-    {
-        var (row, items) = await Load(config, blob, c.RequestAborted);
-        return await UserGateApi.Check(user, new Ctx(row, items, m => ScopeColumns(m, row)), Open, log, c.RequestAborted);
-    }
-    catch (Exception ex) when (ex is not OperationCanceledException)
-    {
-        log.LogError(ex, "User check could not start for control {Id}", config.CtrlId);
-        return (Results.Json(new { success = false, reason = "user-check-failed", message = "The user could not be checked at the customer's database." }, statusCode: 503), null);
-    }
+    var sent = PhoneIds.Key(c.Request.Headers["x-device-id"].ToString());
+    if (sent.Length > 0 && sent == config.PhoneId) return null;
+    log.LogWarning("API 2 refused for control {Id}: phone {Sent} is not the activated phone {Phone}", config.CtrlId, sent, config.PhoneId);
+    return Results.Json(new { success = false, reason = "device-mismatch", message = "This phone is not the one that was activated. Activate it again." }, statusCode: 403);
 }
 
-app.MapPost("/mobile/v1/auth/token", async (HttpContext c) =>
+// POST /mobile/v1/auth/login   headers: x-api-key, x-signin-token (appConfig.auth.token), x-device-id      body: { "userId": "...", "password": "..." }
+// Phone activation (agreed 08-Dec-2026). Checks, in this order (stop at the first failure):
+//   API 2 key and sign-in token -> the phone is the activated one (token) -> phone in M_MACHINE -> phone in USER_JAG -> user + password ->
+//   phone registered for this user -> USER_SCHEMA_LINK units.  Then API 2's token with AppUser, PhoneId, MachineCode and Units sealed in it.
+// The password is never logged or returned. 5 wrong passwords for the same user + phone = 429 for 15 minutes.
+app.MapPost("/mobile/v1/auth/login", async (HttpContext c, LoginBody? body) =>
 {
-    if (KeyRefused(c, "token") is { } k) return k;
+    if (KeyRefused(c, "login") is { } k) return k;
     var blob = c.Request.Headers["x-signin-token"].ToString().Trim();
     var (config, problem) = signIn.Open(blob);
     if (config == null)
         return Results.Json(new { success = false, reason = problem == "expired" ? "token-expired" : "token-invalid", message = problem == "expired"
-            ? "The sign-in token has expired. Sign in to API 1 again." : "Send appConfig.auth.token from API 1 in header x-signin-token." }, statusCode: 401);
+            ? "The sign-in token has expired. Renew at API 1 and log in again." : "Send appConfig.auth.token from API 1 in header x-signin-token." }, statusCode: 401);
+    if (string.IsNullOrEmpty(config.PhoneId))
+        return Results.Json(new { success = false, reason = "token-invalid", message = "This sign-in token is not for an activated phone. Activate the phone first." }, statusCode: 401);
+    if (phoneIdKey.Length == 0)
+        return Results.Json(new { success = false, reason = "login-not-set-up", message = "Phone login is not set up on this server (DataApi__PhoneIdKey)." }, statusCode: 503);
+    var user = body?.UserId?.Trim().ToUpperInvariant() ?? ""; var password = body?.Password ?? "";
+    if (user.Length is 0 or > 30 || password.Length is 0 or > 100)
+        return Results.Json(new { success = false, reason = "login-failed", message = "Enter the User ID and the password." }, statusCode: 400);
+    if (PhoneMismatch(c, config) is { } mm) return mm;
+    var lockKey = user + "|" + config.PhoneId;
+    if (loginGate.IsLocked(lockKey))
+        return Results.Json(new { success = false, reason = "locked", message = "Too many wrong passwords. Try again in 15 minutes." }, statusCode: 429);
+
     var (refused, machine) = await MachineCheck(c, config, blob);
     if (refused != null) return refused;
-    // customer-end user check: valid in user-login, has access in user-schema-link (only for a company with those items active)
-    var (uRefused, appUser) = await UserCheck(c, config, blob, null);
-    if (uRefused != null) return uRefused;
-    config.AppUser = appUser;          // sealed into API 2's token: the later calls know the user was checked
-    var token = sealer.Seal(config);   // same company details and expiry as the sign-in token; Iat = the API 1 sign-in time
-    log.LogInformation("API 2 token issued for control {Id}", config.CtrlId);
-    return Results.Json(new { success = true, token, tokenExpires = DateTimeOffset.FromUnixTimeSeconds(config.Exp),
-        signInRequiredBy = Api2Tokens.SignInRequiredBy(config, signInMaxDays), machine, appUser });
-}).WithSummary("Get API 2's access token with the API 2 key and API 1's sign-in token");
+    GateResult g;
+    try
+    {
+        var (row, items) = await Load(config, blob, c.RequestAborted);
+        g = await UserGateApi.PhoneUser(user, password, config.PhoneId, phoneIdKey, NewCtx(row, items, config), Open, log, c.RequestAborted);
+    }
+    catch (Exception ex) when (ex is not OperationCanceledException)
+    {
+        log.LogError(ex, "Login could not start for control {Id}", config.CtrlId);
+        return Results.Json(new { success = false, reason = "user-check-failed", message = "The user could not be checked at the customer's database." }, statusCode: 503);
+    }
+    if (g.Refused != null)
+    {
+        if (g.Refused is IStatusCodeHttpResult { StatusCode: 401 }) loginGate.Fail(lockKey);
+        return g.Refused;
+    }
+    loginGate.Clear(lockKey);
+    config.AppUser = g.User; config.MachineCode = machine?.Code; config.Units = g.Units;
+    var now = DateTimeOffset.UtcNow;
+    config.Exp = Api2Tokens.NextExpiry(config, now, tokenHours, signInMaxDays).ToUnixTimeSeconds();
+    log.LogInformation("Phone {Phone} logged in as {User} for control {Id}", config.PhoneId, g.User, config.CtrlId);
+    return Results.Json(new { success = true, token = sealer.Seal(config), tokenExpires = DateTimeOffset.FromUnixTimeSeconds(config.Exp),
+        signInRequiredBy = Api2Tokens.SignInRequiredBy(config, signInMaxDays), appUser = g.User, units = g.Units, machine, serverTime = now });
+}).WithSummary("Activated phone: log in with User ID + password (sign-in token from API 1, phone checked in M_MACHINE and USER_JAG)");
 
 // POST /mobile/v1/auth/refresh   headers: x-api-key, x-device-id, Authorization: Bearer <API 2 token, may already be expired>
 // Gives a new API 2 token for another DataApi__TokenHours (24) WITHOUT API 1, as long as: the key is right, the token is genuine,
 // the phone is still in the machine master, the company's validity date has not passed, and the phone signed in to API 1 within the
-// last DataApi__SignInMaxDays (30). Otherwise 401 signin-required / company-expired: the app signs in to API 1 again.
+// last DataApi__SignInMaxDays (90). Otherwise 401 signin-required / company-expired: the app signs in to API 1 again.
 app.MapPost("/mobile/v1/auth/refresh", async (HttpContext c) =>
 {
     if (KeyRefused(c, "refresh") is { } k) return k;
@@ -242,22 +298,39 @@ app.MapPost("/mobile/v1/auth/refresh", async (HttpContext c) =>
     if (Api2Tokens.RefreshRefused(config, now, signInMaxDays) is { } why)
         return Results.Json(new { success = false, reason = why, message = why == "company-expired"
             ? "The company's mobile access has ended. Sign in to API 1 again." : $"Sign in to API 1 again (required every {signInMaxDays} days)." }, statusCode: 401);
+    if (string.IsNullOrEmpty(config.PhoneId) || string.IsNullOrEmpty(config.AppUser))
+        return Results.Json(new { success = false, reason = "login-required", message = "Log in again (POST /mobile/v1/auth/login)." }, statusCode: 401);
+    if (PhoneMismatch(c, config) is { } mm) return mm;
     var (refused, machine) = await MachineCheck(c, config, blob);
     if (refused != null) return refused;
-    // the user is checked again: one removed from USER_JAG or from USER_SCHEMA_LINK since the last token is cut off here
-    var (uRefused, appUser) = await UserCheck(c, config, blob, config.AppUser);
+    // the user is checked again (still in USER_JAG, phone still registered for the user, units from USER_SCHEMA_LINK); the password is
+    // not asked again (the phone does not keep it)
+    if (phoneIdKey.Length == 0)
+        return Results.Json(new { success = false, reason = "login-not-set-up", message = "Phone login is not set up on this server (DataApi__PhoneIdKey)." }, statusCode: 503);
+    IResult? uRefused; string? appUser; List<string>? units;
+    try
+    {
+        var (row, items) = await Load(config, blob, c.RequestAborted);
+        (uRefused, appUser, units) = await UserGateApi.PhoneUser(config.AppUser, null, config.PhoneId, phoneIdKey, NewCtx(row, items, config), Open, log, c.RequestAborted);
+    }
+    catch (Exception ex) when (ex is not OperationCanceledException)
+    {
+        log.LogError(ex, "Refresh could not start for control {Id}", config.CtrlId);
+        return Results.Json(new { success = false, reason = "user-check-failed", message = "The user could not be checked at the customer's database." }, statusCode: 503);
+    }
     if (uRefused != null) return uRefused;
     var next = new ClientConfig
     {
         CtrlId = config.CtrlId, User = config.User, AppUser = appUser, Company = config.Company, Mode = config.Mode, Loca = config.Loca, Unit = config.Unit, MainUnit = config.MainUnit,
         DocYear = config.DocYear, Schema = config.Schema, ValidFrom = config.ValidFrom, ValidTo = config.ValidTo,
-        Iat = config.Iat,   // unchanged: the 30-day count runs from the last API 1 sign-in
+        PhoneId = config.PhoneId, MachineCode = machine?.Code ?? config.MachineCode, Units = units,   // units read again and re-sealed
+        Iat = config.Iat,   // unchanged: the SignInMaxDays count runs from the last API 1 sign-in
         Exp = Api2Tokens.NextExpiry(config, now, tokenHours, signInMaxDays).ToUnixTimeSeconds()
     };
     log.LogInformation("API 2 token refreshed for control {Id}", config.CtrlId);
     return Results.Json(new { success = true, token = sealer.Seal(next), tokenExpires = DateTimeOffset.FromUnixTimeSeconds(next.Exp),
-        signInRequiredBy = Api2Tokens.SignInRequiredBy(next, signInMaxDays), machine, appUser });
-}).WithSummary("Renew API 2's token without API 1 (phone still registered, signed in to API 1 within 30 days)");
+        signInRequiredBy = Api2Tokens.SignInRequiredBy(next, signInMaxDays), machine, appUser, units, serverTime = now });
+}).WithSummary("Renew API 2's token without API 1 (phone and user still registered, signed in to API 1 within SignInMaxDays)");
 
 static (ControlRow Row, List<MasterItem> Items) Cx(HttpContext c) => ((ControlRow)c.Items["row"]!, (List<MasterItem>)c.Items["items"]!);
 
@@ -274,7 +347,8 @@ v1.MapGet("/plan", (HttpContext c) =>
 v1.MapGet("/masters/{key}", async (HttpContext c, string key, int? offset, int? limit, CancellationToken ct) =>
 {
     var (row, items) = Cx(c);
-    var item = items.FirstOrDefault(i => i.ItemKey.Equals(key, StringComparison.OrdinalIgnoreCase) && i.Op == OpType.Read);
+    // the user list is not served once it holds the password column of the server-side login (UserGate.IsHiddenMaster)
+    var item = items.FirstOrDefault(i => i.ItemKey.Equals(key, StringComparison.OrdinalIgnoreCase) && i.Op == OpType.Read && !UserGate.IsHiddenMaster(i));
     if (item == null) return Results.Json(new { success = false, message = "Unknown master." }, statusCode: 404);
     var paged = limit != null || offset != null;
     if (paged && (limit is null or < 1 or > MasterQuery.MaxPageSize || offset is < 0))
@@ -289,7 +363,8 @@ v1.MapGet("/masters/{key}", async (HttpContext c, string key, int? offset, int? 
             using var lc = con.CreateCommand(); lc.BindByName = true; lc.CommandText = chk.Sql; Bind(lc, chk.Binds);
             if (Convert.ToInt32(await lc.ExecuteScalarAsync(ct)) == 0) return Results.Json(new { success = false, message = "Master not available for this unit." }, statusCode: 404);
         }
-        var q = MasterQuery.BuildSelect(item, row, ((Ctx)c.Items["ctx"]!).Columns(item));
+        var ctxM = (Ctx)c.Items["ctx"]!;
+        var q = MasterQuery.BuildSelect(item, row, ctxM.Columns(item), ctxM.LocaUnitColumns(item, false));   // every row carries LOCA / UNIT
         long total = 0;
         if (paged)
         {
@@ -374,6 +449,30 @@ v1.MapPost("/upload/{key}", async (HttpContext c, string key, JsonNode body, Can
     var rows = (body as JsonArray ?? body["rows"] as JsonArray)?.OfType<JsonObject>().ToList();
     if (rows == null || rows.Count == 0 || rows.Count > 500) return Results.Json(new { success = false, message = "Send 1 to 500 rows." }, statusCode: 400);
     var allowed = new HashSet<string>(item.Columns, StringComparer.OrdinalIgnoreCase);
+    var ctxU = (Ctx)c.Items["ctx"]!;
+    var serverFilled = ctxU.ServerFilledColumns(item);   // LOCA / UNIT / DOC_YEAR: always the company's, a value from the phone is ignored
+    // checked for every row before anything is saved: PHONE_ID / APP_USER come from the token only, and the 5-day date rule
+    // (item OPTIONS MaxDaysBack=5: U_ENTDT - 5 days <= TRANSDATE <= U_ENTDT; u_entdt required from phones that logged in with /auth/login)
+    var maxBack = item.OptInt("MaxDaysBack", -1);
+    var rowErrors = new List<object>();
+    for (var n = 0; n < rows.Count; n++)
+    {
+        var errs = new List<string>();
+        string? Val(string name) => rows[n].FirstOrDefault(p => p.Key.Equals(name, StringComparison.OrdinalIgnoreCase)).Value?.ToString();
+        foreach (var f in new[] { "phone_id", "app_user" }) if (Val(f) != null) errs.Add($"{f}: filled by the server, do not send it.");
+        if (maxBack >= 0 && Val("transdate") is { } tdText)
+        {
+            var inv = System.Globalization.CultureInfo.InvariantCulture;
+            var entText = Val("u_entdt");
+            if (!DateTime.TryParse(tdText, inv, System.Globalization.DateTimeStyles.None, out var td)) errs.Add("transdate: not a date.");
+            else if (entText == null) { if (ctxU.IsPhoneLogin) errs.Add("u_entdt: required."); }
+            else if (!DateTime.TryParse(entText, inv, System.Globalization.DateTimeStyles.None, out var ent)) errs.Add("u_entdt: use yyyy-MM-ddTHH:mm:ss.");
+            else errs.AddRange(ImportEyeParser.DateRule(new() { ["TRANSDATE"] = td, ["U_ENTDT"] = ent }, maxBack, DateTime.Now));
+        }
+        if (errs.Count > 0) rowErrors.Add(new { row = n + 1, errors = errs });
+    }
+    if (rowErrors.Count > 0) return Results.Json(new { success = false, message = "Nothing was saved. Fix the rows listed.", errors = rowErrors }, statusCode: 400);
+    var by = ctxU.Token?.AppUser ?? (string.IsNullOrEmpty(row.UserId) ? null : row.UserId);
     int inserted = 0, skipped = 0; var errors = new List<string>();
     using var con = Open(row); await con.OpenAsync(ct);
     for (var n = 0; n < rows.Count; n++)
@@ -381,6 +480,7 @@ v1.MapPost("/upload/{key}", async (HttpContext c, string key, JsonNode body, Can
         var cols = new List<string>(); var cmd = con.CreateCommand(); cmd.BindByName = true;
         foreach (var (name, val) in rows[n])
         {
+            if (serverFilled.Contains(name)) continue;
             if (!allowed.Contains(name)) { errors.Add($"row {n + 1}: column {name} not allowed"); cols.Clear(); break; }
             cols.Add(name.ToUpperInvariant());
             var p = cmd.Parameters.Add("p" + (cols.Count - 1), OracleDbType.Varchar2);
@@ -395,7 +495,8 @@ v1.MapPost("/upload/{key}", async (HttpContext c, string key, JsonNode body, Can
         }
         if (cols.Count == 0) { cmd.Dispose(); continue; }
         var vals = cols.Select((_, i) => ":p" + i).ToList();
-        ((Ctx)c.Items["ctx"]!).AddScopeColumns(cmd, item, cols, vals);   // the company's LOCA / UNIT / DOC_YEAR, never the phone's
+        ctxU.AddScopeColumns(cmd, item, cols, vals);   // the company's LOCA / UNIT / DOC_YEAR, never the phone's
+        ctxU.AddStamps(cmd, item, cols, vals, by);     // PHONE_ID / APP_USER from the token, where the table has them
         cmd.CommandText = $"INSERT INTO {MasterQuery.Schema(item, row)}.{item.Table} ({string.Join(", ", cols)}) VALUES ({string.Join(", ", vals)})";
         try { await cmd.ExecuteNonQueryAsync(ct); inserted++; }
         catch (OracleException ex) when (ex.Number == 1) { skipped++; }
@@ -408,7 +509,9 @@ v1.MapPost("/upload/{key}", async (HttpContext c, string key, JsonNode body, Can
 
 FaceApi.Map(v1, Open, log);
 ImportEyeApi.Map(v1, Open, log);
-DeviceCheckApi.Map(v1, Open, log);
 
 app.Run();
+
+record LoginBody(string? UserId, string? Password);
+record Machine(string? Code, string? Name);
 

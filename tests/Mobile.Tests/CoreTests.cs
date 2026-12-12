@@ -222,7 +222,7 @@ public class CoreTests
         c = GoodCfg(); c.Options = "oops"; Assert.Contains(ConfigValidator.Validate(c).Errors, x => x.Contains("Name=Value"));
         c = GoodCfg(); c.AppMode = "MVC"; c.DocYearFilter = true; c.UnitFilter = false; Assert.Contains(ConfigValidator.Validate(c).Errors, x => x.Contains("year filter"));
         c = GoodCfg(); c.Aliases = "SECRETCOPY=USER_PASSWORD"; Assert.Contains(ConfigValidator.Validate(c).Errors, x => x.Contains("credential"));
-        c = GoodCfg(); c.Aliases = "PASSWORD=REMARKS"; Assert.Empty(ConfigValidator.Validate(c).Errors);   // the intended user-login alias is allowed
+        c = GoodCfg(); c.Aliases = "NAME=USER_NAME"; Assert.Empty(ConfigValidator.Validate(c).Errors);   // an ordinary alias is allowed
         c = GoodCfg(); c.UnitFilter = true; Assert.Contains(ConfigValidator.Validate(c).Warnings, x => x.Contains("VB: the LOCA filter"));
     }
 
@@ -281,10 +281,9 @@ public class CoreTests
             new() { ItemKey = "tea-estate", SeqNo = 50, Op = OpType.Read }
         };
         var plan = PlanBuilder.Build(items);
-        Assert.Equal(new[] { "device-check", "tea-estate", "division", "import-eye" }, plan.Select(p => p.key));
+        Assert.Equal(new[] { "tea-estate", "division", "import-eye" }, plan.Select(p => p.key));   // device-check (older app) is not served
         Assert.Equal("/mobile/v1/masters/division", plan.First(p => p.key == "division").path);
         Assert.Equal("/mobile/v1/import-eye", plan.First(p => p.key == "import-eye").path); Assert.Equal("POST", plan.First(p => p.key == "import-eye").method);
-        Assert.Equal("/mobile/v1/auth/device-check", plan.First(p => p.key == "device-check").path);
     }
 
     [Fact] public void Illegal_identifier_is_rejected()
@@ -343,14 +342,14 @@ public class CoreTests
         Assert.Equal("", Cfg(DateTimeOffset.UtcNow.AddDays(1)).ToControlRow().UserId);   // token from an older API 1: no login
     }
 
-    [Fact] public void Without_user_login_list_the_mobile_login_is_the_signed_in_user()
+
+    [Fact] public void Master_rows_carry_loca_and_unit_when_the_table_has_them()
     {
-        Assert.Equal("JSTADMIN", ControlLoginUser.Resolve(null, "JSTADMIN").By);         // header left out
-        Assert.Equal("JSTADMIN", ControlLoginUser.Resolve("jstadmin", "JSTADMIN").By);   // same login, any case
-        Assert.Null(ControlLoginUser.Resolve(" JSTADMIN ", "JSTADMIN").Error);
-        Assert.Equal(403, ControlLoginUser.Resolve("AYAN", "JSTADMIN").Error!.Value.Status);   // cannot name someone else
-        Assert.Equal(401, ControlLoginUser.Resolve("JSTADMIN", "").Error!.Value.Status);      // older token: sign in to API 1 again
-        Assert.Equal(401, ControlLoginUser.Resolve(null, null).Error!.Value.Status);
+        var q = MasterQuery.BuildSelect(Item(), Vb(), null, new[] { "LOCA", "UNIT" });
+        Assert.StartsWith("SELECT CODE, DESCN, LOCA, UNIT FROM PAY_BATE_NOR2027.M_DVSN", q.Sql);
+        var listed = Item(); listed.Columns.Add("LOCA");                                   // already in COLUMN_LIST: not added twice
+        Assert.StartsWith("SELECT CODE, DESCN, LOCA, UNIT FROM", MasterQuery.BuildSelect(listed, Vb(), null, new[] { "LOCA", "UNIT" }).Sql);
+        Assert.StartsWith("SELECT CODE, DESCN FROM", MasterQuery.BuildSelect(Item(), Vb(), null, System.Array.Empty<string>()).Sql);   // table without them
+        Assert.StartsWith("SELECT CODE, DESCN FROM", MasterQuery.BuildSelect(Item(), Vb(), null, new[] { "PASSWORD" }).Sql);         // only LOCA / UNIT are ever added
     }
 }
-

@@ -87,7 +87,7 @@ DECLARE
     -- device-check: first column = user column, second = device column. A user registered on 2+ devices (or another device) may not sign in.
     ins(md,  25, 'device-check', 'Device check (USER_JAG.PHONE_ID)', 'DEVICE_CHECK', 'CLASSICNEW', 'USER_JAG', 'USER_ORA,PHONE_ID', p_active => 'N');
     ins(md,  30, 'user-login', 'User login (roles CL and SU)', 'READ', 'CLASSICNEW', 'USER_JAG', 'USER_ORA,USER_NAME,USER_ROLE',
-        'PASSWORD=REMARKS', 'USER_ROLE', 'CL,SU', p_active => 'N');
+        NULL, 'USER_ROLE', 'CL,SU', p_active => 'N');   -- no password column: REMARKS is not the password (09-Dec-2026)
     IF md = 'MVC' THEN
       ins(md, 40, 'unit', 'Unit master', 'READ', NULL, 'M_MAST_UNIT', 'ID,LOCA,UNIT,CODE,DESCRIPTION,PTYPE', p_rem => 'defines the units of the company');
     END IF;
