@@ -6,6 +6,8 @@ namespace ClassicStaffMaster;
 // Register at client: ONE step writes the phone, ENCRYPTED (HMAC-SHA256 with the client's DataApi__PhoneIdKey), into the client's
 // USER_JAG for one ERP user AND onto the chosen machine of <company schema>.M_MACHINE (the same value), in one transaction.
 // Remove clears it from the user and from every machine of that LOCA / UNIT that carries it.
+// When the client's database has PhoneCheck=Machine (sql\20_phone_check_by_machine.sql), only the machine is written: any ERP user can log in on a
+// registered phone, so one user can use several phones. Otherwise a user has one phone, in USER_JAG.
 // The client database login and the Phone ID key are typed in and kept in memory for this session only, never saved.
 public sealed class ClientDialog : Form
 {
@@ -26,6 +28,7 @@ public sealed class ClientDialog : Form
     readonly ComboBox _machine = new() { DropDownStyle = ComboBoxStyle.DropDownList };
     readonly Label _machineInfo = new() { AutoSize = true, ForeColor = SystemColors.GrayText };
     List<(string Code, string Desc, string? Phone)> _machines = new();
+    bool _machineOnly;               // read by Load machines: PhoneCheck=Machine, USER_JAG is not written
     bool _loaded;                    // Load machines has run for the current schema / LOCA / UNIT
     MachinePhone.Scope? _scope;      // null after loading = the company schema has no usable M_MACHINE (user only)
     string? _scopeSchema;
@@ -46,7 +49,7 @@ public sealed class ClientDialog : Form
         _unit.Text = phone.Mode == AppMode.MVC ? phone.Unit?.Trim() ?? "" : "";
 
         // ---- 1. client database and user
-        var t = Ui.Grid(460); t.Dock = DockStyle.None;
+        var t = Ui.Grid(400); t.Dock = DockStyle.None;
         Ui.Put(t, "Client DB host", _host); Ui.Put(t, "Port", _port); Ui.Put(t, "Service", _service);
         Ui.Put(t, "DB user", _user); Ui.Put(t, "DB password", _pass);
         Ui.Put(t, "USER_JAG schema", _schema); Ui.Put(t, "Column name in USER_JAG", _column);
@@ -56,7 +59,7 @@ public sealed class ClientDialog : Form
         var ubox = Box("1. Client database and user (USER_JAG)", t, null);
 
         // ---- 2. machine
-        var m = Ui.Grid(460); m.Dock = DockStyle.None;
+        var m = Ui.Grid(360); m.Dock = DockStyle.None;
         Ui.Put(m, "Company schema", _companySchema);
         Ui.Put(m, "LOCA", _loca);
         Ui.Put(m, "Unit", _unit);
@@ -65,7 +68,7 @@ public sealed class ClientDialog : Form
         var load = new Button { Text = "Load machines" }; Ui.Btn(load);
         var mbar = new FlowLayoutPanel { AutoSize = true, Padding = new Padding(0, 6, 0, 0) }; mbar.Controls.Add(load);
         var mbox = Box("2. Machine (M_MACHINE of the company schema)", m, mbar);
-        _machineInfo.Text = "Fill in the client database login above, then Load machines.";
+        _machineInfo.Text = "Fill in the client database login on the left, then Load machines.";
         foreach (var tb in new[] { _companySchema, _loca, _unit }) tb.TextChanged += (_, _) => Unload();
         load.Click += async (_, _) => await LoadMachinesAsync();
         _machine.SelectedIndexChanged += (_, _) => ShowMachine();
@@ -78,8 +81,11 @@ public sealed class ClientDialog : Form
         var bar = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, Padding = new Padding(0, 2, 0, 4) };
         bar.Controls.AddRange(new Control[] { register, remove, close });
         var strip = new StatusStrip { SizingGrip = false, Dock = DockStyle.Fill }; strip.Items.Add(_status);
-        var root = new TableLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, ColumnCount = 1 };
-        root.Controls.Add(ubox, 0, 0); root.Controls.Add(mbox, 0, 1); root.Controls.Add(bar, 0, 2); root.Controls.Add(strip, 0, 3);
+        // the two sections side by side: one above the other was taller than a 1080 screen at 150 %
+        ubox.Anchor = mbox.Anchor = AnchorStyles.Left | AnchorStyles.Top; ubox.Margin = new Padding(0, 0, 10, 8);
+        var root = new TableLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, ColumnCount = 2 };
+        root.Controls.Add(ubox, 0, 0); root.Controls.Add(mbox, 1, 0); root.Controls.Add(bar, 0, 1); root.Controls.Add(strip, 0, 2);
+        root.SetColumnSpan(bar, 2); root.SetColumnSpan(strip, 2);
         Controls.Add(root);
         CancelButton = close;
         _status.Text = "The database login and the key are not saved.";
@@ -87,7 +93,8 @@ public sealed class ClientDialog : Form
         var tip = new ToolTip { AutoPopDelay = 15000 };
         tip.SetToolTip(load, "Reads the machines of this LOCA (and Unit) from M_MACHINE of the company schema.");
         tip.SetToolTip(register, "Writes this phone (encrypted) into USER_JAG of the ERP user AND onto the chosen machine, in one step. " +
-                                 "Replaces the user's previous phone and the machine's previous phone; takes this phone off any other machine / user.");
+                                 "Replaces the user's previous phone and the machine's previous phone; takes this phone off any other machine / user. " +
+                                 "Where phones are checked by machine only, USER_JAG is not changed and a user can use several phones.");
         tip.SetToolTip(remove, "Clears the ERP user's phone in USER_JAG and takes this phone off every machine of this LOCA / Unit, in one step. " +
                                "The phone is refused from its next token refresh.");
         tip.SetToolTip(close, "Closes this window. Close changes nothing.");
@@ -98,6 +105,19 @@ public sealed class ClientDialog : Form
             s_host = _host.Text.Trim(); s_port = (int)_port.Value; s_service = _service.Text.Trim(); s_user = _user.Text.Trim();
             s_schema = _schema.Text.Trim(); s_column = _column.Text.Trim(); s_key = _key.Text; s_plain = _plain.Checked;
         };
+    }
+
+    // a smaller screen: never larger than its working area (without the taskbar); scroll bars reach the rest
+    protected override void OnLoad(EventArgs e)
+    {
+        base.OnLoad(e);
+        var wa = Screen.FromControl(this).WorkingArea;
+        if (Width > wa.Width || Height > wa.Height)
+        {
+            var size = new Size(Math.Min(wa.Width, Width + SystemInformation.VerticalScrollBarWidth), Math.Min(wa.Height, Height + SystemInformation.HorizontalScrollBarHeight));
+            AutoSize = false; AutoScroll = true; Size = size;
+        }
+        Location = new Point(Math.Clamp(Left, wa.Left, Math.Max(wa.Left, wa.Right - Width)), Math.Clamp(Top, wa.Top, Math.Max(wa.Top, wa.Bottom - Height)));
     }
 
     static GroupBox Box(string title, Control grid, Control? buttons)
@@ -112,10 +132,19 @@ public sealed class ClientDialog : Form
 
     static OracleCommand Cmd(OracleConnection con, BuiltQuery q, OracleTransaction? tx = null)
     {
-        var c = con.CreateCommand(); c.BindByName = true; c.CommandText = q.Sql;
+        var c = con.CreateCommand(); c.BindByName = true; c.CommandText = q.Sql; c.CommandTimeout = 30;
         foreach (var (k, v) in q.Binds) c.Parameters.Add(k, OracleDbType.Varchar2).Value = v ?? DBNull.Value;
         if (tx != null) c.Transaction = tx;
         return c;
+    }
+
+    // one update; its rows are locked first with a short wait, so a row held by another session is reported instead of waited for
+    async Task<int> SetAsync(OracleConnection con, OracleTransaction tx, BuiltQuery update)
+    {
+        _status.Text = $"Saving {update.Sql.Split(' ')[1]}...";
+        using (var l = Cmd(con, RowLock.For(update), tx)) await l.ExecuteScalarAsync();
+        using var u = Cmd(con, update, tx);
+        return await u.ExecuteNonQueryAsync();
     }
 
     // the value written to USER_JAG and M_MACHINE: HMAC with the client's Phone ID key, or the plain Phone ID when "in clear" is ticked;
@@ -180,21 +209,36 @@ public sealed class ClientDialog : Form
         return new MachinePhone.Scope(loca == "" ? null : loca, unit == "" ? null : unit);
     }
 
+    // PhoneCheck=Machine in this client's database? Not readable (no table here, or no rights) = no: one phone per user.
+    static async Task<bool> MachineOnlyAsync(OracleConnection con, string schema)
+    {
+        try
+        {
+            using var c = Cmd(con, UserJagPhone.CheckedByMachine(schema));
+            return await c.ExecuteScalarAsync() is { } v and not DBNull && Convert.ToInt32(v) == 1;
+        }
+        catch (OracleException ex) when (ex.Number is 942 or 1031) { return false; }
+    }
+
     async Task LoadMachinesAsync()
     {
         var why = LoginMissing() ?? (CompanySchema() == null ? "Enter the company schema (where M_MACHINE is)." : null);
         if (why != null) { MessageBox.Show(this, why, Text, MessageBoxButtons.OK, MessageBoxIcon.Warning); return; }
-        var schema = CompanySchema()!;
+        var schema = CompanySchema()!; var jag = _schema.Text.Trim().ToUpperInvariant();
+        if (!Ident.IsValid(jag)) { MessageBox.Show(this, "USER_JAG schema must be a plain Oracle name (e.g. CLASSICNEW).", Text, MessageBoxButtons.OK, MessageBoxIcon.Warning); return; }
         try
         {
             UseWaitCursor = true; _status.Text = "Reading M_MACHINE...";
             using var con = new OracleConnection(Cs());
             await con.OpenAsync();
             _machines = new(); _machine.Items.Clear();
+            _machineOnly = await MachineOnlyAsync(con, jag);
+            _erpUser.Enabled = !_machineOnly; _erpUser.PlaceholderText = _machineOnly ? "not needed: any ERP user can log in on this phone" : "";
+            if (_machineOnly) _erpUser.Text = "";
             _scope = await ReadScopeAsync(con, schema); _scopeSchema = schema; _loaded = true;
             if (_scope == null)
             {
-                _machineInfo.Text = $"{schema}.M_MACHINE not found, or it has no PHONE_ID / CODE column (or no SELECT grant): Register writes USER_JAG only.";
+                _machineInfo.Text = $"{schema}.M_MACHINE not found, or it has no PHONE_ID / CODE column (or no SELECT grant): " + (_machineOnly ? "the phone cannot be registered." : "Register writes USER_JAG only.");
                 _status.Text = "No machine master.";
                 return;
             }
@@ -228,13 +272,15 @@ public sealed class ClientDialog : Form
         var stored = StoredPhone(); var key = _phone.PhoneKey!;
         string? why = LoginMissing();
         if (why != null) { }
-        else if (erp == "") why = "Enter the ERP user (USER_JAG.USER_ORA).";
+        else if (_loaded && !_machineOnly && erp == "") why = "Enter the ERP user (USER_JAG.USER_ORA).";
         else if (PhoneIds.Key(column) == key || PhoneIds.Key(column) == PhoneIds.Key(_phone.PhoneId))
             why = "\"Column name in USER_JAG\" holds the Phone ID. Type the column name there instead (normally PHONE_ID); the Phone ID is filled in by itself.";
         else if (!Ident.IsValid(schema)) why = "USER_JAG schema must be a plain Oracle name (e.g. CLASSICNEW).";
         else if (!Ident.IsValid(column)) why = "Column name in USER_JAG must be a plain Oracle column name (e.g. PHONE_ID).";
         else if (register && stored == null) why = string.Format(KeyMissing, PhoneIds.MinKeyLength);
         else if (!_loaded || _scopeSchema != CompanySchema()) why = "Load machines first (and choose the machine).";
+        else if (_machineOnly && _scope == null) why = "This client checks phones in M_MACHINE, but the company schema has no usable M_MACHINE. Solve that first.";
+        else if (_machineOnly && stored == null) why = string.Format(KeyMissing, PhoneIds.MinKeyLength);   // Remove finds the phone by its encrypted value
         else if (register && _scope != null && _machine.SelectedIndex < 0) why = $"Choose the machine. No machine for {Where()}? The ERP must create it first.";
         if (why != null) { MessageBox.Show(this, why, Text, MessageBoxButtons.OK, MessageBoxIcon.Warning); return; }
         var mschema = _scopeSchema!; var mc = register && _scope != null ? _machines[_machine.SelectedIndex] : default;
@@ -244,6 +290,10 @@ public sealed class ClientDialog : Form
             UseWaitCursor = true; _status.Text = "Connecting to the client database...";
             using var con = new OracleConnection(Cs());
             await con.OpenAsync();
+            _status.Text = "Checking the user and the machines...";
+            if (await MachineOnlyAsync(con, schema) != _machineOnly)
+            { _status.Text = "Nothing changed."; MessageBox.Show(this, "The database or its phone setting is not the one the machines were read from: Load machines again.", Text, MessageBoxButtons.OK, MessageBoxIcon.Warning); return; }
+            if (!_machineOnly)
             using (var c = Cmd(con, UserJagPhone.UserExists(schema, erp)))
                 if (Convert.ToInt32(await c.ExecuteScalarAsync()) == 0)
                 { _status.Text = "Nothing changed."; MessageBox.Show(this, $"{erp} is not in {schema}.USER_JAG.", Text, MessageBoxButtons.OK, MessageBoxIcon.Warning); return; }
@@ -259,23 +309,27 @@ public sealed class ClientDialog : Form
 
             if (!register)
             {
-                var q = $"Remove the phone of {erp} from {schema}.USER_JAG" +
+                if (_machineOnly && onMachines.Count == 0)
+                { _status.Text = "Nothing changed."; MessageBox.Show(this, $"Phone {key} is on no machine of {Where()} (with this Phone ID key).", Text, MessageBoxButtons.OK, MessageBoxIcon.Information); return; }
+                var q = _machineOnly ? $"Take phone {key} off machine(s) {string.Join(", ", onMachines)}?\n\nNobody can use this phone from its next call to API 2. Other phones keep working."
+                      : $"Remove the phone of {erp} from {schema}.USER_JAG" +
                         (onMachines.Count > 0 ? $"\nand take phone {key} off machine(s) {string.Join(", ", onMachines)}?" : "?") +
                         "\n\nThe phone is refused from its next token refresh (within 24 hours).";
                 if (MessageBox.Show(this, q, Text, MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes) { _status.Text = "Nothing changed."; return; }
                 using (var tx = con.BeginTransaction())
                 {
-                    using (var u = Cmd(con, UserJagPhone.SetPhone(schema, column, erp, null), tx)) await u.ExecuteNonQueryAsync();
-                    foreach (var o in onMachines) using (var u = Cmd(con, MachinePhone.SetPhone(mschema, _scope!, o, null), tx)) await u.ExecuteNonQueryAsync();
+                    if (!_machineOnly) await SetAsync(con, tx, UserJagPhone.SetPhone(schema, column, erp, null));
+                    foreach (var o in onMachines) await SetAsync(con, tx, MachinePhone.SetPhone(mschema, _scope!, o, null));
                     tx.Commit();
                 }
-                Done("Removed at client", erp, onMachines.Count > 0 ? $"machine(s) {string.Join(", ", onMachines)} cleared" : "");
+                Done("Removed at client", _machineOnly ? "phone " + key : erp, onMachines.Count > 0 ? $"machine(s) {string.Join(", ", onMachines)} cleared" : "");
                 await LoadMachinesAsync();
                 return;
             }
 
             // both columns must hold the encrypted value (64 characters): named here, before anything changes
-            var targets = new List<(string Schema, string Table, string Column)> { (schema, "USER_JAG", column) };
+            var targets = new List<(string Schema, string Table, string Column)>();
+            if (!_machineOnly) targets.Add((schema, "USER_JAG", column));
             if (_scope != null) targets.Add((mschema, "M_MACHINE", "PHONE_ID"));
             foreach (var (s, t, col) in targets)
             {
@@ -291,28 +345,37 @@ public sealed class ClientDialog : Form
                 }
             }
 
-            var others = new List<string>();
+            var others = new List<string>(); var had = new List<string>();
+            if (!_machineOnly)
+            {
             using (var c = Cmd(con, UserJagPhone.UsersWithPhone(schema, column, stored!)))
             using (var rd = await c.ExecuteReaderAsync())
                 while (await rd.ReadAsync()) if (!rd.IsDBNull(0) && !rd.GetString(0).Equals(erp, StringComparison.OrdinalIgnoreCase)) others.Add(rd.GetString(0));
+            using (var c = Cmd(con, UserJagPhone.PhoneOf(schema, column, erp)))
+            using (var rd = await c.ExecuteReaderAsync())
+                while (await rd.ReadAsync()) if (!rd.IsDBNull(0) && !IsThisPhone(rd.GetString(0))) had.Add(Short(rd.GetString(0)));
+            }
 
-            var msg = $"Register phone {key}:\n\n  user     {erp}   ({schema}.USER_JAG.{column})\n" +
-                      (_scope != null ? $"  machine  {mc.Code} - {mc.Desc}   ({mschema}.M_MACHINE, {Where()})\n" : "  machine  none (no M_MACHINE in the company schema)\n") +
-                      $"\nAny phone {erp} had before is replaced.";
+            var msg = $"Register phone {key}:\n\n" +
+                      (_machineOnly ? "  user     any ERP user with access to this unit, with their own password\n" : $"  user     {erp}   ({schema}.USER_JAG.{column})\n") +
+                      (_scope != null ? $"  machine  {mc.Code} - {mc.Desc}   ({mschema}.M_MACHINE, {Where()})\n" : "  machine  NONE: no usable M_MACHINE in the company schema.\n           While API 2's machine check is on, this phone cannot log in.\n") +
+                      (had.Count > 0 ? $"\nWARNING: {erp} already has another phone ({string.Join(", ", had)}). It is REPLACED and stops working.\n" +
+                                       "This database allows one phone per user (sql\\20_phone_check_by_machine.sql changes that)." : "");
             if (_scope != null && !string.IsNullOrEmpty(mc.Phone) && !IsThisPhone(mc.Phone)) msg += $"\nMachine {mc.Code} has another phone ({Short(mc.Phone)}): it is replaced.";
             if (onMachines.Count > 0) msg += $"\nThis phone is taken off machine(s) {string.Join(", ", onMachines)}.";
             if (others.Count > 0) msg += $"\nThis phone is taken off user(s) {string.Join(", ", others)} (one user per phone).";
-            if (MessageBox.Show(this, msg, Text, MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button1) != DialogResult.Yes) { _status.Text = "Nothing changed."; return; }
+            if (MessageBox.Show(this, msg, Text, MessageBoxButtons.YesNo, had.Count > 0 ? MessageBoxIcon.Warning : MessageBoxIcon.Question,
+                    had.Count > 0 ? MessageBoxDefaultButton.Button2 : MessageBoxDefaultButton.Button1) != DialogResult.Yes) { _status.Text = "Nothing changed."; return; }
 
             using (var tx = con.BeginTransaction())
             {
-                foreach (var o in others) using (var u = Cmd(con, UserJagPhone.SetPhone(schema, column, o, null), tx)) await u.ExecuteNonQueryAsync();
-                using (var u = Cmd(con, UserJagPhone.SetPhone(schema, column, erp, stored), tx)) await u.ExecuteNonQueryAsync();
+                foreach (var o in others) await SetAsync(con, tx, UserJagPhone.SetPhone(schema, column, o, null));
+                if (!_machineOnly) await SetAsync(con, tx, UserJagPhone.SetPhone(schema, column, erp, stored));
                 if (_scope != null)
                 {
-                    foreach (var o in onMachines) using (var u = Cmd(con, MachinePhone.SetPhone(mschema, _scope, o, null), tx)) await u.ExecuteNonQueryAsync();
+                    foreach (var o in onMachines) await SetAsync(con, tx, MachinePhone.SetPhone(mschema, _scope, o, null));
                     int n;
-                    using (var u = Cmd(con, MachinePhone.SetPhone(mschema, _scope, mc.Code, stored), tx)) n = await u.ExecuteNonQueryAsync();
+                    n = await SetAsync(con, tx, MachinePhone.SetPhone(mschema, _scope, mc.Code, stored));
                     if (n != 1)
                     {
                         tx.Rollback(); _status.Text = "Nothing changed.";
@@ -322,10 +385,16 @@ public sealed class ClientDialog : Form
                 }
                 tx.Commit();
             }
-            Done("Registered at client", erp, (_scope != null ? $"machine {mc.Code}" : "no machine master") +
+            Done("Registered at client", _machineOnly ? "phone " + key : erp, (_scope != null ? $"machine {mc.Code}" : "no machine master") +
                  (onMachines.Count > 0 ? $", taken off machine(s) {string.Join(", ", onMachines)}" : "") +
                  (others.Count > 0 ? $", taken off user(s) {string.Join(", ", others)}" : ""));
             await LoadMachinesAsync();
+        }
+        catch (OracleException ex) when (RowLock.IsBusy(ex.Number))
+        {
+            _status.Text = "Nothing changed: the row is in use.";
+            MessageBox.Show(this, "Nothing was changed: the user's or machine's row is being changed by someone else and is not committed yet " +
+                "(often an UPDATE in SQL Developer).\n\nCommit or roll back there, then try again.", Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
         catch (Exception ex)
         {

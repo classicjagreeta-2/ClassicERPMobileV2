@@ -17,6 +17,7 @@ public static class UserGateApi
 
     // Phone login (POST /auth/login, password given) and its refresh (password null), in the agreed order:
     //   phone registered in USER_JAG -> user (+ password) right -> phone registered for THIS user -> units (USER_SCHEMA_LINK).
+    //   With PhoneCheck=Machine the two USER_JAG phone checks are left out: M_MACHINE alone decides about the phone.
     // The phone itself (token = this phone, M_MACHINE) is checked by the caller before.
     public static async Task<GateResult> PhoneUser(string user, string? password, string phoneKey, string phoneIdKey, Ctx ctx,
         Func<ControlRow, OracleConnection> open, ILogger log, CancellationToken ct)
@@ -26,12 +27,14 @@ public static class UserGateApi
             return No(503, "login-not-set-up", "User login is not set up for this company (the 'user-login' item is missing or off).");
         try
         {
+            var byMachine = UserGate.PhoneByMachine(login);
+            if (byMachine && MachineItem(ctx) == null) return new(MachineCheckOff(ctx, log), null, null);
             var storedPhone = PhoneIds.Stored(phoneKey, UserGate.PhoneFormat(login), phoneIdKey);
             using var con = open(ctx.Row);
             await con.OpenAsync(ct);
 
-            var phoneUsers = await Strings(con, UserGate.BuildPhoneUsers(login, ctx.Row, storedPhone), ct);
-            if (phoneUsers.Count == 0)
+            var phoneUsers = byMachine ? new List<string>() : await Strings(con, UserGate.BuildPhoneUsers(login, ctx.Row, storedPhone), ct);
+            if (!byMachine && phoneUsers.Count == 0)
             {
                 log.LogWarning("Login refused for control {Id}: phone {Phone} is not registered in {Table}", ctx.Row.CtrlId, phoneKey, login.Table);
                 return No(403, "phone-not-registered", "This phone is not registered for any user. Send the Phone ID to the Classic Leaf2Cup Team.");
@@ -54,7 +57,7 @@ public static class UserGateApi
                 return No(403, "user-not-allowed", "This user is not allowed to use the mobile app.");
             }
 
-            if (!phoneUsers.Contains(user, StringComparer.OrdinalIgnoreCase))
+            if (!byMachine && !phoneUsers.Contains(user, StringComparer.OrdinalIgnoreCase))
             {
                 log.LogWarning("Login refused for control {Id}: phone {Phone} is registered for another user than {User}", ctx.Row.CtrlId, phoneKey, user);
                 return No(403, "phone-not-linked", "This phone is registered for another user.");
@@ -72,6 +75,7 @@ public static class UserGateApi
     }
 
     // Every data call of a phone that logged in with /auth/login: user still in USER_JAG and this phone still registered for the user.
+    // With PhoneCheck=Machine: user still in USER_JAG and this phone still on a machine of the company (M_MACHINE).
     // null = fine; otherwise the reply (403 access-removed: the app deletes its API 2 token and shows the login screen).
     public static async Task<IResult?> StillRegistered(string user, string phoneKey, string phoneIdKey, Ctx ctx,
         Func<ControlRow, OracleConnection> open, ILogger log, CancellationToken ct)
@@ -81,6 +85,15 @@ public static class UserGateApi
             return Refuse(503, "login-not-set-up", "User login is not set up for this company (the 'user-login' item is missing or off).");
         try
         {
+            if (UserGate.PhoneByMachine(login))
+            {
+                if (MachineItem(ctx) is not { } mi) return MachineCheckOff(ctx, log);
+                using var mcon = open(ctx.Row);
+                await mcon.OpenAsync(ct);
+                if (await Count(mcon, UserGate.BuildUserExists(login, ctx.Row, user), ct) > 0 && await OnMachine(mcon, mi, phoneKey, phoneIdKey, ctx, ct)) return null;
+                log.LogWarning("API 2 call refused for control {Id}: user {User} no longer in {Table}, or phone {Phone} on no machine", ctx.Row.CtrlId, user, login.Table, phoneKey);
+                return Refuse(403, "access-removed", "This user or phone is no longer registered at the client. Log in again or contact the Classic Leaf2Cup Team.");
+            }
             var q = UserGate.BuildStillRegistered(login, ctx.Row, user, PhoneIds.Stored(phoneKey, UserGate.PhoneFormat(login), phoneIdKey));
             using var con = open(ctx.Row);
             await con.OpenAsync(ct);
@@ -93,6 +106,27 @@ public static class UserGateApi
             log.LogError(ex, "USER_JAG check failed for control {Id}", ctx.Row.CtrlId);
             return Refuse(503, "user-check-failed", "The user could not be checked at the customer's database.");
         }
+    }
+
+    static MasterItem? MachineItem(Ctx ctx) => ctx.Item("machine") is { Op: OpType.Control } mi ? mi : null;
+
+    // PhoneCheck=Machine without an active machine check: nothing would check the phone, so nobody gets in
+    static IResult MachineCheckOff(Ctx ctx, ILogger log)
+    {
+        log.LogError("Control {Id}: user-login has PhoneCheck=Machine but the 'machine' item is missing or off", ctx.Row.CtrlId);
+        return Refuse(503, "login-not-set-up", "The phone check is not set up for this company (the 'machine' item is missing or off).");
+    }
+
+    // the phone is on a machine of the company's LOCA (+ UNIT): the same condition as the machine check at login (Program.cs, MachineCheck)
+    static async Task<bool> OnMachine(OracleConnection con, MasterItem mi, string phoneKey, string phoneIdKey, Ctx ctx, CancellationToken ct)
+    {
+        MasterQuery.Validate(mi, ctx.Row);
+        using var cmd = con.CreateCommand();
+        cmd.BindByName = true;
+        cmd.CommandText = $"SELECT COUNT(*) FROM {ctx.Table(mi)} WHERE UPPER(REPLACE(REPLACE(REPLACE(TRIM({mi.Columns.ElementAtOrDefault(0) ?? "PHONE_ID"}), ' ', ''), '-', ''), ':', '')) = :dev{ctx.ScopeSql(mi)}";
+        cmd.Parameters.Add("dev", OracleDbType.Varchar2).Value = PhoneIds.Stored(phoneKey, mi.Opt("PhoneFormat", "Hmac"), phoneIdKey);
+        ctx.BindScope(cmd, mi);
+        return Convert.ToInt32(await cmd.ExecuteScalarAsync(ct)) > 0;
     }
 
     static GateResult NoUnit(Ctx ctx, string user, ILogger log)

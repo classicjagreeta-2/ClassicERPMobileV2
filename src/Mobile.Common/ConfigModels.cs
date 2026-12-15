@@ -18,7 +18,7 @@ public class ConfigRow
     public string? FilterValues { get; set; }     // W,S
     public bool UnitFilter { get; set; }          // MVC: LOCA + UNIT
     public bool DocYearFilter { get; set; }       // MVC: + DOC_YEAR
-    public bool RequireListing { get; set; }      // VB: must be listed in MASTER_TABLE_LOCATION (when the company has a MAIN_UNIT)
+    public bool RequireListing { get; set; }      // VB: look the table up in the list of shared tables; listed = read from the common schema (CompanySchemas)
     public bool AllowClients { get; set; } = true;
     public string? UpdateKeyCol { get; set; }
     public string? UpdateCol { get; set; }

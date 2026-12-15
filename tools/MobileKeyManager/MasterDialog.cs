@@ -22,7 +22,7 @@ public sealed class MasterDialog : Form
     readonly NumericUpDown _seq = new() { Minimum = 1, Maximum = 99999, Value = 100 };
     readonly CheckBox _unit = new() { Text = "MVC: filter by LOCA + UNIT", AutoSize = true };
     readonly CheckBox _doc = new() { Text = "MVC: also by DOC_YEAR", AutoSize = true };
-    readonly CheckBox _listing = new() { Text = "VB: must be listed in MASTER_TABLE_LOCATION", AutoSize = true };
+    readonly CheckBox _listing = new() { Text = "VB: read from the common schema when listed as shared", AutoSize = true };
     readonly CheckBox _active = new() { Text = "Active (the phone is told to read it)", AutoSize = true, Checked = true };
     readonly Label _preview = new() { AutoSize = true, MaximumSize = new Size(760, 0), ForeColor = Color.DarkSlateBlue, Font = new Font("Consolas", 9.5f) };
 
@@ -147,7 +147,7 @@ public sealed class MasterDialog : Form
             var item = ConfigValidator.ToItem(r);
             if (r.OpType != "READ") { _preview.Text = r.OpType == "DEVICE_CHECK" ? "(device check: read from the user table by its own call)" : "(not a plain SELECT: handled by its own call or an upload)"; return; }
             var sample = new ControlRow { SchemaName = "COMPANY_SCHEMA", Loca = "LOCA", Unit = "UNIT", DocYear = "2027", MainUnit = "MAINUNIT" };
-            _preview.Text = MasterQuery.BuildSelect(item, sample).Sql + (item.RequireListing ? "\n+ check MASTER_TABLE_LOCATION (when the company has a MAIN_UNIT)" : "");
+            _preview.Text = MasterQuery.BuildSelect(item, sample).Sql + (item.RequireListing ? "\n(VB: from the common schema instead, when the list of shared tables names it - see the item control)" : "");
         }
         catch (Exception ex) { _preview.Text = "(" + ex.Message + ")"; }
     }

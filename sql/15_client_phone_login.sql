@@ -28,7 +28,7 @@ DECLARE
     IF c = 0 THEN EXECUTE IMMEDIATE 'ALTER TABLE ' || p_tab || ' ADD (' || p_col || ' ' || p_def || ')'; END IF;
   END;
 BEGIN
-  -- 1. the encrypted Phone ID of the user's phone (one phone per user): USER_JAG.PHONE_ID (added only if the ERP table has none)
+  -- 1. the encrypted Phone ID of the user's phone (one phone per user; several phones per user: sql\20_phone_check_by_machine.sql afterwards): USER_JAG.PHONE_ID (added only if the ERP table has none)
   add_col('USER_JAG', 'PHONE_ID', 'VARCHAR2(100)');
 
   -- 3. transaction stamps (IMPORT_EYE; add the same three columns to every table loaded through POST /mobile/v1/upload/{key},

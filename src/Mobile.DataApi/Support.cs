@@ -65,24 +65,30 @@ public class Ctx
     // MVC: LOCA + UNIT (+ DOC_YEAR); VB: LOCA (+ DOC_YEAR), only the columns the table has. Values come from the control row, never from the phone.
     public List<(string Column, string Bind, string Value)> Scope(MasterItem m) => MasterQuery.Scope(m, Row, Columns(m));
 
-    public string ScopeSql(MasterItem m) => string.Concat(Scope(m).Select(s => $" AND {s.Column} = :{s.Bind}"));
+    // conditions for reading / finding rows: several LOCAs when the item covers several estates (OPTIONS Locas)
+    public string ScopeSql(MasterItem m) => string.Concat(MasterQuery.Where(m, Row, Columns(m)).Select(w => " AND " + w.Condition));
+
+    // true = this item is really read for more than one estate (the option is on and the table has LOCA)
+    public bool MultiEstate(MasterItem m) => Estates.Of(m, Row).Count > 1 && Scope(m).Any(s => s.Column == "LOCA");
 
     public void BindScope(OracleCommand c, MasterItem m)
     {
-        foreach (var s in Scope(m)) c.Parameters.Add(s.Bind, OracleDbType.Varchar2).Value = s.Value;
+        foreach (var w in MasterQuery.Where(m, Row, Columns(m)))
+            foreach (var (bind, value) in w.Values) c.Parameters.Add(bind, OracleDbType.Varchar2).Value = value;
     }
 
     // extra columns for an INSERT into a scoped table (the row gets the company's LOCA / UNIT / DOC_YEAR)
     // every transaction gets the company's LOCA / UNIT where the table has those columns (whatever UNIT_FILTER says), plus DOC_YEAR when filtered
-    public void AddScopeColumns(OracleCommand c, MasterItem m, List<string> cols, List<string> vals)
+    // loca: the estate this row belongs to, when the phone covers several (read from the division / employee master, never from the phone)
+    public void AddScopeColumns(OracleCommand c, MasterItem m, List<string> cols, List<string> vals, string? loca = null)
     {
-        foreach (var s in Scope(m)) { cols.Add(s.Column); vals.Add(":" + s.Bind); c.Parameters.Add(s.Bind, OracleDbType.Varchar2).Value = s.Value; }
+        foreach (var s in Scope(m)) { cols.Add(s.Column); vals.Add(":" + s.Bind); c.Parameters.Add(s.Bind, OracleDbType.Varchar2).Value = s.Column == "LOCA" ? loca ?? s.Value : s.Value; }
         foreach (var col in LocaUnitColumns(m, true))
         {
             if (cols.Contains(col, StringComparer.OrdinalIgnoreCase)) continue;
             var bind = "lu_" + col.ToLowerInvariant();
             cols.Add(col); vals.Add(":" + bind);
-            c.Parameters.Add(bind, OracleDbType.Varchar2).Value = (col == "LOCA" ? Row.Loca : Row.Unit)!.Trim();
+            c.Parameters.Add(bind, OracleDbType.Varchar2).Value = (col == "LOCA" ? loca ?? Row.Loca : Row.Unit)!.Trim();
         }
     }
 }

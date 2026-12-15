@@ -8,12 +8,18 @@ public static class ControlValidator
     static readonly Regex Login = new(@"^[A-Za-z0-9._-]{1,30}$", RegexOptions.Compiled);
     static readonly Regex Host = new(@"^[A-Za-z0-9._-]{1,60}$", RegexOptions.Compiled);
 
-    public static (List<string> Errors, List<string> Warnings) Validate(ControlRow c)
+    // phoneRow: a phone row typed in Classic Staff Master (no login; the Phone ID and the API 2 key are required)
+    public static (List<string> Errors, List<string> Warnings) Validate(ControlRow c, bool phoneRow = false)
     {
         var e = new List<string>(); var w = new List<string>();
         if (string.IsNullOrWhiteSpace(c.ClientName)) e.Add("Company name is required.");
         else if (c.ClientName.Trim().Length > 100) e.Add("Company name is up to 100 characters.");
-        if (!Login.IsMatch(c.UserId ?? "")) e.Add("Login: 1-30 characters, letters, digits, . _ - only.");
+        if (phoneRow)
+        {
+            if (DeviceRepository.DeviceKey(c.PhoneId ?? "").Length < 6) e.Add("The Phone ID needs at least 6 letters or digits.");
+            if ((c.Api2Key ?? "").Trim().Length is < 16 or > 100) e.Add("API 2 key is required, 16-100 characters (DataApi__ApiKey of the API 2 server).");
+        }
+        else if (!Login.IsMatch(c.UserId ?? "")) e.Add("Login: 1-30 characters, letters, digits, . _ - only.");
         if (!Host.IsMatch(c.IpAddress ?? "")) e.Add("API address (IP or host name) is required, letters/digits . _ - only.");
         if (c.HostedPort is < 1 or > 65535) e.Add("Hosted port must be 1-65535.");
         if (c.DatabasePort is < 1 or > 65535) e.Add("Database port must be 1-65535.");
@@ -32,8 +38,8 @@ public static class ControlValidator
         if (!string.IsNullOrWhiteSpace(c.Unit) && c.Unit.Trim().Length > 4)
             w.Add("IMPORT_EYE.UNIT holds only 4 characters: attendance upload will fail for a longer unit code.");
         if (c.Validity != null && c.Validity.Value.Date < DateTime.Today)
-            w.Add("The valid-until date is in the past: this company cannot sign in.");
-        if (!c.Active) w.Add("The company is saved as Inactive: it cannot sign in.");
+            w.Add($"The valid-until date is in the past: this {(phoneRow ? "phone" : "company")} cannot sign in.");
+        if (!c.Active) w.Add(phoneRow ? "The row is saved as deactivated: the phone cannot renew or activate." : "The company is saved as Inactive: it cannot sign in.");
         return (e, w);
     }
 }

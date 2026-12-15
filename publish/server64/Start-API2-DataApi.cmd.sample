@@ -3,6 +3,8 @@ rem API 2 (Mobile.DataApi) on the 64 server, port 94 (= HOSTED_PORT in MOBILE_CO
 rem PRIVATE once filled in: it holds the config key and the client's database login - never commit it.
 rem The phone only carries the access token from API 1; the database login stays on this server.
 set DataApi__ConfigKey=<the same text as Gateway__ConfigKey on API 1>
+rem this server's own API 2 key (16+ characters), the same value as MOBILE_CONTROL.API2_KEY
+set DataApi__ApiKey=<API 2 key>
 set DataApi__DbService=<Oracle service name of the client database>
 set DataApi__DbUser=<client database user>
 set DataApi__DbPassword=<client database password>

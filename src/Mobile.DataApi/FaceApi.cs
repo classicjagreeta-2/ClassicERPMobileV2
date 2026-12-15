@@ -65,6 +65,19 @@ public static class FaceApi
         return Convert.ToInt64(await c.ExecuteScalarAsync(ct)) > 0;
     }
 
+    // A phone for several estates: the LOCA the employee belongs to (the face / consent row is saved under it). Loca null = the phone's own.
+    // The same code in two estates is refused: face and consent rows are found by employee code.
+    static async Task<(string? Loca, IResult? Error)> EmployeeLoca(OracleConnection con, Items it, string empcd, CancellationToken ct)
+    {
+        if (!it.Ctx.MultiEstate(it.Em)) return (null, null);
+        using var c = Cmd(con, null, $"SELECT DISTINCT TRIM(LOCA) FROM {it.Empl} WHERE EMPCD = :e{it.Ctx.ScopeSql(it.Em)}", ("e", empcd));
+        it.Ctx.BindScope(c, it.Em);
+        var found = new List<string>();
+        using var rd = await c.ExecuteReaderAsync(ct);
+        while (await rd.ReadAsync(ct)) if (!rd.IsDBNull(0)) found.Add(rd.GetString(0));
+        return found.Count == 1 ? (found[0], null) : (null, Fail(409, "This employee code exists in more than one estate."));
+    }
+
     // GIVEN / DECLINED / WITHDRAWN of the newest event, or null when there is none
     static async Task<string?> CurrentConsent(OracleConnection con, OracleTransaction? tx, Items it, string empcd, CancellationToken ct)
     {
@@ -132,6 +145,7 @@ public static class FaceApi
 
             using var con = open(ctx.Row); await con.OpenAsync(c.RequestAborted); var ct = c.RequestAborted;
             if (!await EmployeeExists(con, null, it, b.Empcd, ct)) return Fail(404, "Employee not found.");
+            var (empLoca, locaErr) = await EmployeeLoca(con, it, b.Empcd, ct); if (locaErr != null) return locaErr;
             using var tx = con.BeginTransaction();
             if (it.RequireConsent && await CurrentConsent(con, tx, it, b.Empcd, ct) != "GIVEN") return Fail(409, "The employee has not given consent for face recognition.");
             if (await ActiveFaces(con, tx, it, b.Empcd, ct) > 0) return Fail(409, "The employee already has an ACTIVE face. Update it, or erase it first.");
@@ -141,7 +155,7 @@ public static class FaceApi
             var vals = new List<string> { ":id", ":e", ":m", ":v", "'ACTIVE'", "SYSTIMESTAMP", ":u", ":d", "SYSTIMESTAMP" };
             using (var ins = Cmd(con, tx, "", ("id", id), ("e", b.Empcd), ("m", b.ModelId), ("v", b.Vector), ("u", by), ("d", b.DeviceId)))
             {
-                ctx.AddScopeColumns(ins, it.Fr, cols, vals);
+                ctx.AddScopeColumns(ins, it.Fr, cols, vals, empLoca);
                 ctx.AddStamps(ins, it.Fr, cols, vals, by);   // PHONE_ID / APP_USER from the token, where the table has them
                 ins.CommandText = $"INSERT INTO {it.Faces} ({string.Join(", ", cols)}) VALUES ({string.Join(", ", vals)})";
                 await ins.ExecuteNonQueryAsync(ct);
@@ -230,13 +244,14 @@ public static class FaceApi
             var ct = c.RequestAborted;
             using var con = open(ctx.Row); await con.OpenAsync(ct);
             if (!await EmployeeExists(con, null, it, b.Empcd, ct)) return Fail(404, "Employee not found.");
+            var (empLoca, locaErr) = await EmployeeLoca(con, it, b.Empcd, ct); if (locaErr != null) return locaErr;
             using var tx = con.BeginTransaction();
             var id = Guid.NewGuid().ToString();
             var cols = new List<string> { "EVENT_ID", "EMPCD", "STATE", "AT", "BY_USER", "DEVICE_ID", "WORDING_VERSION" };
             var vals = new List<string> { ":id", ":e", ":s", "SYSTIMESTAMP", ":u", ":d", ":w" };
             using (var ins = Cmd(con, tx, "", ("id", id), ("e", b.Empcd), ("s", b.State), ("u", by), ("d", b.DeviceId), ("w", b.WordingVersion)))
             {
-                ctx.AddScopeColumns(ins, it.Fc, cols, vals);
+                ctx.AddScopeColumns(ins, it.Fc, cols, vals, empLoca);
                 ctx.AddStamps(ins, it.Fc, cols, vals, by);   // PHONE_ID / APP_USER from the token, where the table has them
                 ins.CommandText = $"INSERT INTO {it.Consents} ({string.Join(", ", cols)}) VALUES ({string.Join(", ", vals)})";
                 await ins.ExecuteNonQueryAsync(ct);

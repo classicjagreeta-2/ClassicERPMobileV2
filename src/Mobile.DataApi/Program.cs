@@ -89,6 +89,7 @@ async Task<(ControlRow Row, List<MasterItem> Items)> Load(ClientConfig config, s
     var table = row.ConfigTable!;
     var items = await new ControlRepository(connString, table)
         .LoadItems(row, onBad: b => log.LogError("{Table} row skipped for control {Id}: {Why}", table, config.CtrlId, b), ct: ct);
+    await CompanySchemaLookup.Run(row, items, Open, log, ct);   // VB: shared masters come from the company's common schema (WAGES_CONTROL)
     if (cache.Count > 500) foreach (var old in cache.Where(k => DateTime.UtcNow - k.Value.At > TimeSpan.FromMinutes(5)).Select(k => k.Key).ToList()) cache.TryRemove(old, out _);
     cache[key] = (DateTime.UtcNow, row, items);
     return (row, items);
@@ -152,7 +153,7 @@ v1.AddEndpointFilter(async (ctx, next) =>
     var ctx0 = NewCtx(row, items, config);
     http.Items["ctx"] = ctx0;
     // only tokens of a phone that logged in with /auth/login (the older app's tokens, without a phone or user, are refused).
-    // USER_JAG is checked on EVERY call (user still there, this phone still registered for the user), so removing either at the client
+    // USER_JAG is checked on EVERY call (user still there, this phone still registered for the user; with PhoneCheck=Machine the phone in M_MACHINE), so removing either at the client
     // cuts the phone off at once, not only at the next refresh.
     if (string.IsNullOrEmpty(config.PhoneId) || string.IsNullOrEmpty(config.AppUser))
         return Results.Json(new { success = false, reason = "login-required", message = "Log in again (POST /mobile/v1/auth/login)." }, statusCode: 401);
@@ -233,7 +234,7 @@ IResult? PhoneMismatch(HttpContext c, ClientConfig config)
 // POST /mobile/v1/auth/login   headers: x-api-key, x-signin-token (appConfig.auth.token), x-device-id      body: { "userId": "...", "password": "..." }
 // Phone activation (agreed 08-Dec-2026). Checks, in this order (stop at the first failure):
 //   API 2 key and sign-in token -> the phone is the activated one (token) -> phone in M_MACHINE -> phone in USER_JAG -> user + password ->
-//   phone registered for this user -> USER_SCHEMA_LINK units.  Then API 2's token with AppUser, PhoneId, MachineCode and Units sealed in it.
+//   phone registered for this user -> USER_SCHEMA_LINK units.  (user-login OPTIONS PhoneCheck=Machine: the phone in M_MACHINE only.)  Then API 2's token with AppUser, PhoneId, MachineCode and Units sealed in it.
 // The password is never logged or returned. 5 wrong passwords for the same user + phone = 429 for 15 minutes.
 app.MapPost("/mobile/v1/auth/login", async (HttpContext c, LoginBody? body) =>
 {
@@ -357,12 +358,6 @@ v1.MapGet("/masters/{key}", async (HttpContext c, string key, int? offset, int? 
     {
         using var con = Open(row);
         await con.OpenAsync(ct);
-        if (MasterQuery.NeedsListingCheck(item, row))   // VB app with a MAIN_UNIT: only tables listed in MASTER_TABLE_LOCATION; no MAIN_UNIT = read the schema directly
-        {
-            var chk = MasterQuery.BuildListingCheck(item, row);
-            using var lc = con.CreateCommand(); lc.BindByName = true; lc.CommandText = chk.Sql; Bind(lc, chk.Binds);
-            if (Convert.ToInt32(await lc.ExecuteScalarAsync(ct)) == 0) return Results.Json(new { success = false, message = "Master not available for this unit." }, statusCode: 404);
-        }
         var ctxM = (Ctx)c.Items["ctx"]!;
         var q = MasterQuery.BuildSelect(item, row, ctxM.Columns(item), ctxM.LocaUnitColumns(item, false));   // every row carries LOCA / UNIT
         long total = 0;
@@ -433,7 +428,9 @@ v1.MapPut("/masters/{key}/{id}", async (HttpContext c, string key, string id, Js
     cmd.Parameters.Add("val", OracleDbType.Varchar2).Value = string.IsNullOrEmpty(value) ? DBNull.Value : value;
     cmd.Parameters.Add("id", OracleDbType.Varchar2).Value = id;
     ctxU.BindScope(cmd, item);
-    var n =await cmd.ExecuteNonQueryAsync(ct);
+    using var txU = con.BeginTransaction(); cmd.Transaction = txU;   // exactly one record, or nothing (a code could exist in two estates)
+    var n = await cmd.ExecuteNonQueryAsync(ct);
+    if (n == 1) txU.Commit(); else txU.Rollback();
     return n == 1 ? Results.Json(new { success = true }) : Results.Json(new { success = false, message = "No such record." }, statusCode: 404);
 });
 

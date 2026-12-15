@@ -56,10 +56,38 @@ public static class UserJagPhone
         new($"SELECT DISTINCT UPPER(TRIM(USER_ORA)) FROM {T(schema, "USER_JAG")} WHERE UPPER(TRIM({Ident.Need(column, "phone column")})) = UPPER(:ph)",
             new() { ["ph"] = stored });
 
+    // the phone the user has now
+    public static BuiltQuery PhoneOf(string schema, string column, string user) =>
+        new($"SELECT DISTINCT TRIM({Ident.Need(column, "phone column")}) FROM {T(schema, "USER_JAG")} WHERE UPPER(TRIM(USER_ORA)) = UPPER(:u)", new() { ["u"] = user });
+
+    // 1 = every active user-login row of this database has PhoneCheck=Machine (phones are checked in M_MACHINE only); 0 / null = not
+    public static BuiltQuery CheckedByMachine(string schema) =>
+        new($"SELECT MIN(CASE WHEN UPPER(OPTIONS) LIKE '%PHONECHECK=MACHINE%' THEN 1 ELSE 0 END) FROM {T(schema, "MOBILE_MASTER_CONFIG")} " +
+            "WHERE ITEM_KEY = 'user-login' AND ACTIVE = 'Y'", new());
+
     // stored = the encrypted value (PhoneIds.Stored); null = remove the phone from the user
     public static BuiltQuery SetPhone(string schema, string column, string user, string? stored) =>
         new($"UPDATE {T(schema, "USER_JAG")} SET {Ident.Need(column, "phone column")} = :ph WHERE UPPER(TRIM(USER_ORA)) = UPPER(:u)",
             new() { ["ph"] = stored, ["u"] = user });
+}
+
+// Before a SetPhone update: locks exactly the rows it will change, waiting at most a few seconds. Without it the update waits for ever when
+// another session (SQL Developer, an ERP screen) has changed the row and not committed.
+public static class RowLock
+{
+    public const int WaitSeconds = 5;
+
+    // "UPDATE T SET C = :ph WHERE ..." -> "SELECT 1 FROM T WHERE ... FOR UPDATE WAIT 5", with the binds of the WHERE part only
+    public static BuiltQuery For(BuiltQuery update)
+    {
+        var m = System.Text.RegularExpressions.Regex.Match(update.Sql, @"^UPDATE (\S+) SET \S+ = :ph (WHERE .+)$");
+        if (!m.Success) throw new InvalidOperationException("Not a SetPhone update.");
+        return new($"SELECT 1 FROM {m.Groups[1].Value} {m.Groups[2].Value} FOR UPDATE WAIT {WaitSeconds}",
+            update.Binds.Where(b => b.Key != "ph").ToDictionary(b => b.Key, b => b.Value));
+    }
+
+    // ORA-30006 (wait time over) / ORA-00054 (busy)
+    public static bool IsBusy(int oracleError) => oracleError is 30006 or 54;
 }
 
 // The columns that receive the stored Phone ID must be long enough: the encrypted value is 64 characters (HMAC-SHA256 in hex).
@@ -95,11 +123,12 @@ public static class MachinePhone
 
     static string T(string schema) => Ident.Need(schema, "schema") + ".M_MACHINE";
 
+    // TRIM: in a CHAR column the value is padded with spaces, and a bound VARCHAR2 value then never matches (a typed literal would)
     static (string Sql, Dictionary<string, object?> Binds) Where(Scope s, Dictionary<string, object?> binds)
     {
         var w = "";
-        if (s.Loca != null) { w += " AND LOCA = :loca"; binds["loca"] = s.Loca; }
-        if (s.Unit != null) { w += " AND UNIT = :unit"; binds["unit"] = s.Unit; }
+        if (s.Loca != null) { w += " AND TRIM(LOCA) = :loca"; binds["loca"] = s.Loca; }
+        if (s.Unit != null) { w += " AND TRIM(UNIT) = :unit"; binds["unit"] = s.Unit; }
         return (w, binds);
     }
 

@@ -30,16 +30,6 @@ public class CoreTests
         Assert.DoesNotContain("BTL", q.Sql);
     }
 
-    [Fact] public void Empty_main_unit_skips_listing_check_and_reads_schema_directly()
-    {
-        var item = Item(); item.RequireListing = true;
-        var c = Vb(); c.MainUnit = null;
-        Assert.False(MasterQuery.NeedsListingCheck(item, c));
-        Assert.StartsWith("SELECT CODE, DESCN FROM PAY_BATE_NOR2027.M_DVSN", MasterQuery.BuildSelect(item, c).Sql);
-        c.MainUnit = "ANAN";
-        Assert.True(MasterQuery.NeedsListingCheck(item, c));
-    }
-
     [Fact] public void Mvc_doc_year_filter_uses_control_doc_year_or_schema_suffix()
     {
         var m = Item(true); m.DocYearFilter = true;

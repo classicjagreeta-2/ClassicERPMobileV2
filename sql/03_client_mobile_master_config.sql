@@ -40,10 +40,30 @@ DECLARE n NUMBER; BEGIN
 END;
 /
 
+-- The table can be there without its sequence / unique index (copied from another database: ORA-02289 in the seed below). Create what is missing;
+-- the sequence starts above the highest CFG_ID in use.
+DECLARE n NUMBER; m NUMBER; BEGIN
+  SELECT COUNT(*) INTO n FROM user_sequences WHERE sequence_name = 'SEQ_MOBILE_MASTER_CONFIG';
+  IF n = 0 THEN
+    EXECUTE IMMEDIATE 'SELECT GREATEST(NVL(MAX(CFG_ID), 0) + 1, 1000) FROM MOBILE_MASTER_CONFIG' INTO m;
+    EXECUTE IMMEDIATE 'CREATE SEQUENCE SEQ_MOBILE_MASTER_CONFIG START WITH ' || TO_CHAR(m) || ' INCREMENT BY 1';
+  END IF;
+  SELECT COUNT(*) INTO n FROM user_indexes WHERE index_name = 'UX_MOBCFG_ITEM';
+  IF n = 0 THEN EXECUTE IMMEDIATE 'CREATE UNIQUE INDEX UX_MOBCFG_ITEM ON MOBILE_MASTER_CONFIG (NVL(CTRL_ID,0), APP_MODE, ITEM_KEY)'; END IF;
+END;
+/
+
 -- DOC_YEAR_FILTER: MVC also filters by DOC_YEAR, only for tables that have that column (per the Excel: M_TEA_ESTATE, M_HAZIRATYPE).
 DECLARE n NUMBER; BEGIN
   SELECT COUNT(*) INTO n FROM user_tab_columns WHERE table_name = 'MOBILE_MASTER_CONFIG' AND column_name = 'DOC_YEAR_FILTER';
   IF n = 0 THEN EXECUTE IMMEDIATE q'[ALTER TABLE MOBILE_MASTER_CONFIG ADD (DOC_YEAR_FILTER CHAR(1) DEFAULT 'N' NOT NULL)]'; END IF;
+END;
+/
+
+-- A copied table has no default values either (ORA-01400 on DOC_YEAR_FILTER): set them again. Existing rows are not changed.
+BEGIN
+  EXECUTE IMMEDIATE q'[ALTER TABLE MOBILE_MASTER_CONFIG MODIFY (UNIT_FILTER DEFAULT 'N', REQUIRE_LISTING DEFAULT 'N', ALLOW_CLIENTS DEFAULT 'Y',
+                       ACTIVE DEFAULT 'Y', DOC_YEAR_FILTER DEFAULT 'N')]';
 END;
 /
 
@@ -71,9 +91,9 @@ DECLARE
     SELECT COUNT(*) INTO n FROM MOBILE_MASTER_CONFIG WHERE CTRL_ID IS NULL AND APP_MODE = p_mode AND ITEM_KEY = p_key;
     IF n = 0 THEN
       INSERT INTO MOBILE_MASTER_CONFIG (CFG_ID, CTRL_ID, APP_MODE, SEQ_NO, ITEM_KEY, DESCRIPTION, OP_TYPE, SCHEMA_SOURCE, TABLE_NAME, COLUMN_LIST, ALIASES,
-             FILTER_COLUMN, FILTER_VALUES, UNIT_FILTER, REQUIRE_LISTING, ALLOW_CLIENTS, UPDATE_KEY_COL, UPDATE_COL, UPDATE_MAXLEN, ACTIVE, REMARKS, OPTIONS)
+             FILTER_COLUMN, FILTER_VALUES, UNIT_FILTER, REQUIRE_LISTING, ALLOW_CLIENTS, UPDATE_KEY_COL, UPDATE_COL, UPDATE_MAXLEN, ACTIVE, REMARKS, OPTIONS, DOC_YEAR_FILTER)
       VALUES (SEQ_MOBILE_MASTER_CONFIG.NEXTVAL, NULL, p_mode, p_seq, p_key, p_desc, p_op, p_src, p_tbl, p_cols, p_alias,
-             p_fcol, p_fval, p_unit, p_list, p_clients, p_ukey, p_ucol, CASE WHEN p_ucol IS NULL THEN NULL ELSE 4000 END, p_active, p_rem, p_opts);
+             p_fcol, p_fval, p_unit, p_list, p_clients, p_ukey, p_ucol, CASE WHEN p_ucol IS NULL THEN NULL ELSE 4000 END, p_active, p_rem, p_opts, 'N');
     END IF;
   END;
   PROCEDURE seed(md VARCHAR2) IS

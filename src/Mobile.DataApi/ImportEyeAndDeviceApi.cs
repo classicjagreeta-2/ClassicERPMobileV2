@@ -68,6 +68,18 @@ public static class ImportEyeApi
                 if (bad.Count > 0)
                     return Results.Json(new { success = false, message = "Nothing was saved. Fix the rows listed.", errors = bad.Select(b => new { row = b.Row, errors = new[] { b.Error } }) }, statusCode: 400);
             }
+            // a phone for several estates: every row is saved under the LOCA of its division, not under the phone's
+            var locas = new Dictionary<Dictionary<string, object?>, string>(ReferenceEqualityComparer.Instance);
+            if (ctx.Item("division") is { Op: OpType.Read } dv && ctx.MultiEstate(dv))
+            {
+                var divisions = await ReadDivisions(con, ctx, dv, ct); var bad = new List<object>();
+                for (var i = 0; i < rows.Count; i++)
+                {
+                    var (loca, why) = divisions.Find(rows[i].GetValueOrDefault("DIVISION") as string, rows[i].GetValueOrDefault("PTYPE") as string);
+                    if (loca == null) bad.Add(new { row = i + 1, errors = new[] { why } }); else locas[rows[i]] = loca;
+                }
+                if (bad.Count > 0) return Results.Json(new { success = false, message = "Nothing was saved. Fix the rows listed.", errors = bad }, statusCode: 400);
+            }
             using var tx = con.BeginTransaction();
             var ids = new List<long>(); var dups = new List<int>();
             try
@@ -91,7 +103,7 @@ public static class ImportEyeApi
                         var p = v switch { DateTime => cmd.Parameters.Add("p" + n, OracleDbType.Date), decimal => cmd.Parameters.Add("p" + n, OracleDbType.Decimal), _ => cmd.Parameters.Add("p" + n, OracleDbType.Varchar2) };
                         p.Value = v; n++;
                     }
-                    ctx.AddScopeColumns(cmd, item, cols, vals);   // MVC: LOCA / UNIT from the control row
+                    ctx.AddScopeColumns(cmd, item, cols, vals, locas.GetValueOrDefault(r));   // LOCA / UNIT from the control row, or the division's LOCA
                     ctx.AddStamps(cmd, item, cols, vals, by);     // PHONE_ID / APP_USER from the token (where IMPORT_EYE has them)
                     cmd.CommandText = $"INSERT INTO {table} ({string.Join(", ", cols)}) VALUES ({string.Join(", ", vals)}) RETURNING ID INTO :rid";
                     var rid = cmd.Parameters.Add("rid", OracleDbType.Int64, System.Data.ParameterDirection.Output);
@@ -114,6 +126,17 @@ public static class ImportEyeApi
             return Results.Json(new { success = true, count = ids.Count, saved, alreadyReceived = dups,
                 message = dups.Count > 0 ? "Already received: row(s) " + string.Join(", ", dups) + " (not saved again)." : null, ids }, statusCode: saved > 0 ? 201 : 200);
         }));
+    }
+
+    static async Task<DivisionLocas> ReadDivisions(OracleConnection con, Ctx ctx, MasterItem division, CancellationToken ct)
+    {
+        using var c = con.CreateCommand(); c.BindByName = true;
+        c.CommandText = $"SELECT CODE, PTYPE, LOCA FROM {ctx.Table(division)} WHERE 1 = 1{ctx.ScopeSql(division)}";
+        ctx.BindScope(c, division);
+        var list = new List<(string?, string?, string?)>();
+        using var rd = await c.ExecuteReaderAsync(ct);
+        while (await rd.ReadAsync(ct)) list.Add((rd.IsDBNull(0) ? null : rd.GetString(0), rd.IsDBNull(1) ? null : rd.GetString(1), rd.IsDBNull(2) ? null : rd.GetString(2)));
+        return new DivisionLocas(list);
     }
 
     // ID of the stored row with the same estate + hazira_code + date + worker + app_record_id (empty = empty), or null

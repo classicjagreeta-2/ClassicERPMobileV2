@@ -11,7 +11,8 @@
 --   (SECRET_HASH is filled). It renews with POST /gateway/v1/renew (x-device-id + x-device-secret) about every 90 days.
 -- Blocking: STATUS = 'N' (stops at the next renewal) and remove the phone from the client's USER_JAG (stops at the next API 2 call).
 -- Re-issue (reinstalled app, lost key): SECRET_HASH / SECRET_ENC = NULL, the phone presses Activate again.
--- Delete: the phone row is removed for good (phone rows only, never a company row); the phone then counts as never activated.
+-- Delete: the phone row is removed for good; the phone then counts as never activated. A company row (USER_ID filled) can be deleted too, after
+-- typing its login: its own MOBILE_MASTER_CONFIG rows (CTRL_ID = the company) go with it.
 -- Classic Staff Master does all of this (New / Delete / Activate phone / Deactivate / Re-enable / Re-issue activation / Register at client).
 ALTER SESSION SET CURRENT_SCHEMA = CLASSICNEW;
 
@@ -109,5 +110,5 @@ END;
 --                 FROM MOBILE_CONTROL WHERE TRIM(USER_ID) IS NULL AND PHONE_ID IS NOT NULL ORDER BY CLIENT_NAME_DISPLAY, ACTIVATED_ON DESC;
 -- The phone must ALSO be registered at the client (Classic Staff Master > Register at client, or the SQL in sql\15_client_phone_login.sql):
 -- USER_JAG.PHONE_ID (encrypted) for its ERP user, and M_MACHINE.PHONE_ID (encrypted, the same value) on its machine for the LOCA / UNIT.
--- The CLASSICNEW login used by Classic Staff Master needs SELECT / INSERT / UPDATE / DELETE on MOBILE_CONTROL, SELECT on SEQ_MOBILE_CONTROL
+-- The CLASSICNEW login used by Classic Staff Master needs SELECT / INSERT / UPDATE / DELETE on MOBILE_CONTROL, SELECT / DELETE on MOBILE_MASTER_CONFIG, SELECT on SEQ_MOBILE_CONTROL
 -- (it has them if it is CLASSICNEW itself).

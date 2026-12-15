@@ -72,7 +72,20 @@ public static class ConfigValidator
         if (r.UpdateMaxLen is < 1 or > 4000) e.Add("Update max length must be 1-4000.");
         foreach (var part in (r.Options ?? "").Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
             if (!part.Contains('=')) e.Add($"Option '{part}' must look like Name=Value.");
+        if (r.ItemKey == CompanySchemaSetup.ItemKey && r.AppMode == "VB" && item.Op == OpType.Control && Ident.IsValid((r.TableName ?? "").Trim()))
+        {
+            try { CompanySchemaSetup.From(item, new ControlRow { SchemaName = "X" }); }
+            catch (InvalidOperationException ex) { e.Add(ex.Message + " (CompanyColumn, CommonColumn, ListTable, ListUnitColumn and ListTableColumn go together)."); }
+        }
+        if (item.Options.TryGetValue(Estates.Option, out var locas))
+        {
+            foreach (var l in Estates.Parse(locas).Where(l => !Estates.IsValid(l))) e.Add($"Option Locas: '{l}' is not a LOCA (up to 10 letters / digits).");
+            if (r.AppMode != "VB" || !r.UnitFilter) e.Add("Option Locas works only in VB with the LOCA filter switched on.");
+            else if (r.ItemKey is "machine" or UserGate.SchemaLink or "user-login") e.Add("Option Locas is not for the phone / user checks.");
+        }
         if (r.DocYearFilter && !r.UnitFilter) e.Add("The year filter works together with the LOCA + UNIT filter: switch that on too.");
+        if (r.ItemKey == UserGate.UserLogin && item.Options.TryGetValue("PhoneCheck", out var pc) && !pc.Equals("Machine", StringComparison.OrdinalIgnoreCase))
+            e.Add($"Option PhoneCheck '{pc}' is not known: use Machine, or leave it out (one phone per user).");
         if (r.ItemKey == UserGate.SchemaLink)
         {
             foreach (var o in new[] { "UserColumn", "AllowColumn" })

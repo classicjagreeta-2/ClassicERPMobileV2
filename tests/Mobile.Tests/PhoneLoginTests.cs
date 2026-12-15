@@ -149,7 +149,7 @@ public class PhoneLoginTests
         var mvc = new ControlRow { Loca = "BSP", Unit = "DEWN" };
         var s = MachinePhone.ScopeFor(mvc, hasLoca: true, hasUnit: true);
         var set = MachinePhone.SetPhone("PAY_BOUGHTLEAF2027", s, "MOB001", "F2FF51F2157F814D");
-        Assert.Equal("UPDATE PAY_BOUGHTLEAF2027.M_MACHINE SET PHONE_ID = :ph WHERE TRIM(CODE) = :code AND LOCA = :loca AND UNIT = :unit", set.Sql);
+        Assert.Equal("UPDATE PAY_BOUGHTLEAF2027.M_MACHINE SET PHONE_ID = :ph WHERE TRIM(CODE) = :code AND TRIM(LOCA) = :loca AND TRIM(UNIT) = :unit", set.Sql);
         Assert.Equal("F2FF51F2157F814D", set.Binds["ph"]); Assert.Equal("DEWN", set.Binds["unit"]);
         // VB (no UNIT on the control row) and a table without LOCA: no scope conditions
         var vb = MachinePhone.ScopeFor(new ControlRow { Loca = "BTE" }, hasLoca: false, hasUnit: true);
@@ -174,6 +174,59 @@ public class PhoneLoginTests
     {
         Assert.Equal("DELETE FROM CLASSICNEW.MOBILE_CONTROL WHERE CTRL_ID = :id AND TRIM(USER_ID) IS NULL AND PHONE_ID IS NOT NULL",
             ControlRepository.DeletePhoneSql);
+    }
+
+    [Fact] public async Task Delete_company_needs_its_login_and_leaves_the_default_setup()
+    {
+        Assert.EndsWith("WHERE CTRL_ID = :id AND UPPER(TRIM(USER_ID)) = UPPER(TRIM(:u))", ControlRepository.DeleteCompanySql);
+        Assert.EndsWith("WHERE CTRL_ID = :id", ControlRepository.DeleteCompanySetupSql);
+        await Assert.ThrowsAsync<ArgumentException>(() => new ControlRepository("Data Source=none").DeleteCompany(5, " "));
+    }
+
+    [Fact] public void New_phone_row_with_typed_details_is_checked()
+    {
+        ControlRow Good() => new() { ClientName = "Demo Tea", Loca = "BSP", Unit = "DEWN", IpAddress = "10.0.0.1", HostedPort = 94, DatabaseName = "DEMO", SchemaName = "PAY_DEMO2027",
+            PhoneId = "F2FF 51F2 157F 814D", Api2Key = "0123456789abcdef", TokenMinutes = 0, Active = true };
+        Assert.Empty(ControlValidator.Validate(Good(), phoneRow: true).Errors);              // no login needed
+        Assert.Contains(ControlValidator.Validate(Good()).Errors, x => x.StartsWith("Login")); // a company row still needs one
+        var c = Good(); c.PhoneId = "--"; Assert.Single(ControlValidator.Validate(c, phoneRow: true).Errors);
+        c = Good(); c.Api2Key = "short"; Assert.Single(ControlValidator.Validate(c, phoneRow: true).Errors);
+        // every bind of the statement is there once, and the login columns are never written
+        var sql = ControlRepository.InsertPhoneRowSql;
+        Assert.DoesNotContain("USER_ID", sql); Assert.DoesNotContain("PASSWORD_HASH", sql);
+        var cols = sql[(sql.IndexOf('(') + 1)..sql.IndexOf(')')].Split(',').Length;
+        var vals = sql[(sql.IndexOf("VALUES (") + 8)..sql.LastIndexOf(')')].Split(',').Length;
+        Assert.Equal(cols, vals);
+    }
+
+    [Fact] public void Edit_changes_only_this_phones_row()
+    {
+        var sql = ControlRepository.UpdatePhoneRowSql; var set = sql[..sql.IndexOf(" WHERE ")]; var where = sql[sql.IndexOf(" WHERE ")..];
+        Assert.DoesNotContain("PHONE_ID", set); Assert.DoesNotContain("SECRET", set); Assert.DoesNotContain("USER_ID", set);
+        Assert.Contains("CTRL_ID = :b_id", where); Assert.Contains("TRIM(USER_ID) IS NULL", where); Assert.Contains(":b_phone", where);
+        // New and Edit share their binds: every one of them is in both statements
+        foreach (var b in new[] { "name", "loca", "unit", "main", "schema", "doc", "ip", "hp", "key", "tm", "dbp", "db", "ad", "mv", "phone" })
+        { Assert.Matches($":b_{b}\\b", sql); Assert.Matches($":b_{b}\\b", ControlRepository.InsertPhoneRowSql); }
+    }
+
+    [Fact] public void Row_lock_takes_the_rows_of_the_update_and_does_not_wait_for_ever()
+    {
+        var user = RowLock.For(UserJagPhone.SetPhone("CLASSICNEW", "PHONE_ID", "AMRITA", "ABC"));
+        Assert.Equal("SELECT 1 FROM CLASSICNEW.USER_JAG WHERE UPPER(TRIM(USER_ORA)) = UPPER(:u) FOR UPDATE WAIT 5", user.Sql);
+        Assert.Equal(new[] { "u" }, user.Binds.Keys);
+        var machine = RowLock.For(MachinePhone.SetPhone("PAY_X", new MachinePhone.Scope("BSP", "DEWN"), "000076", null));
+        Assert.Equal("SELECT 1 FROM PAY_X.M_MACHINE WHERE TRIM(CODE) = :code AND TRIM(LOCA) = :loca AND TRIM(UNIT) = :unit FOR UPDATE WAIT 5", machine.Sql);
+        Assert.Equal(new[] { "code", "loca", "unit" }, machine.Binds.Keys.OrderBy(k => k));
+        Assert.True(RowLock.IsBusy(30006)); Assert.False(RowLock.IsBusy(1));
+        Assert.Throws<InvalidOperationException>(() => RowLock.For(UserJagPhone.UserExists("CLASSICNEW", "A")));
+    }
+
+    [Fact] public void Staff_master_reads_the_phone_check_setting_and_the_users_phone()
+    {
+        var q = UserJagPhone.CheckedByMachine("CLASSICNEW");
+        Assert.StartsWith("SELECT MIN(CASE WHEN UPPER(OPTIONS) LIKE '%PHONECHECK=MACHINE%' THEN 1 ELSE 0 END) FROM CLASSICNEW.MOBILE_MASTER_CONFIG", q.Sql);
+        Assert.Equal("AMRITA", UserJagPhone.PhoneOf("CLASSICNEW", "PHONE_ID", "AMRITA").Binds["u"]);
+        Assert.Throws<InvalidOperationException>(() => UserJagPhone.CheckedByMachine("X; DROP"));
     }
 
     [Fact] public void Short_phone_column_is_named_with_its_fix_before_writing()

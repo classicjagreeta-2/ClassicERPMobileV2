@@ -65,6 +65,19 @@ public static class MasterQuery
         return s;
     }
 
+    // Scope() as WHERE conditions. LOCA = :loca becomes LOCA IN (:loca, :loca1, ...) when the item covers several estates (Estates.Of).
+    // For reading and finding rows only: an INSERT gets ONE LOCA (Ctx.AddScopeColumns).
+    public static List<(string Condition, List<(string Bind, string Value)> Values)> Where(MasterItem m, ControlRow c, ISet<string>? tableColumns = null)
+    {
+        var estates = Estates.Of(m, c);
+        return Scope(m, c, tableColumns).Select(s =>
+        {
+            if (s.Column != "LOCA" || estates.Count == 0) return ($"{s.Column} = :{s.Bind}", new List<(string, string)> { (s.Bind, s.Value) });
+            var values = estates.Select((e, i) => (i == 0 ? s.Bind : s.Bind + i, e)).ToList();
+            return ($"LOCA IN ({string.Join(", ", values.Select(v => ":" + v.Item1))})", values);
+        }).ToList();
+    }
+
     // alsoReturn: LOCA / UNIT columns the table has (Ctx.LocaUnitColumns); every master row carries them, added after COLUMN_LIST when
     // the setup does not list them already
     public static BuiltQuery BuildSelect(MasterItem m, ControlRow c, ISet<string>? tableColumns = null, IEnumerable<string>? alsoReturn = null)
@@ -84,7 +97,11 @@ public static class MasterQuery
             for (var i = 0; i < m.FilterValues.Count; i++) { names.Add("UPPER(:f" + i + ")"); binds["f" + i] = m.FilterValues[i]; }
             where.Add($"UPPER(TRIM({m.FilterColumn})) IN ({string.Join(", ", names)})");
         }
-        foreach (var (col, bind, val) in Scope(m, c, tableColumns)) { where.Add($"{col} = :{bind}"); binds[bind] = val; }   // MVC: LOCA+UNIT(+year); VB: LOCA(+year)
+        foreach (var (cond, values) in Where(m, c, tableColumns))   // MVC: LOCA+UNIT(+year); VB: LOCA(+year), or LOCA IN (...) with OPTIONS Locas
+        {
+            where.Add(cond);
+            foreach (var (bind, val) in values) binds[bind] = val;
+        }
         if (where.Count > 0) sql += " WHERE " + string.Join(" AND ", where);
         return new BuiltQuery(sql, binds);
     }
@@ -106,12 +123,4 @@ public static class MasterQuery
 
     // the number of rows the whole master has for this company (sent with a paged reply, so the phone knows how many pages to fetch)
     public static BuiltQuery BuildCount(BuiltQuery q) => new($"SELECT COUNT(*) FROM ({q.Sql})", new Dictionary<string, object?>(q.Binds));
-
-    // The listing check applies only when the client has a MAIN_UNIT. With MAIN_UNIT empty the table is read directly from the schema.
-    public static bool NeedsListingCheck(MasterItem m, ControlRow c) => m.RequireListing && !string.IsNullOrWhiteSpace(c.MainUnit);
-
-    // VB app: the table is served only if MASTER_TABLE_LOCATION lists it for the client's MAIN_UNIT
-    public static BuiltQuery BuildListingCheck(MasterItem m, ControlRow c) => new(
-        "SELECT COUNT(*) FROM CLASSICNEW.MASTER_TABLE_LOCATION WHERE UPPER(TRIM(MAIN_UNIT)) = UPPER(TRIM(:unit)) AND UPPER(TRIM(TBNAME)) = UPPER(TRIM(:tbl))",
-        new() { ["unit"] = c.MainUnit, ["tbl"] = m.Table });
 }

@@ -90,7 +90,7 @@ public class ControlRepository
     public Task<bool> SetStatus(long ctrlId, bool active, CancellationToken ct = default) => UpdateOne("STATUS = :v", ctrlId, active ? "Y" : "N", ct);
 
     // Delete (Classic staff only): removes one phone row for good. The conditions on USER_ID / PHONE_ID mean a company row (its login, password
-    // and API key) can never be deleted here, whatever id is passed. false = nothing deleted (already gone, or not a phone row).
+    // and API key) can never be deleted by this call, whatever id is passed. false = nothing deleted (already gone, or not a phone row).
     public const string DeletePhoneSql = "DELETE FROM CLASSICNEW.MOBILE_CONTROL WHERE CTRL_ID = :id AND TRIM(USER_ID) IS NULL AND PHONE_ID IS NOT NULL";
     public async Task<bool> DeletePhone(long ctrlId, CancellationToken ct = default)
     {
@@ -101,6 +101,46 @@ public class ControlRepository
         cmd.CommandText = DeletePhoneSql;
         cmd.Parameters.Add("id", OracleDbType.Int64).Value = ctrlId;
         return await cmd.ExecuteNonQueryAsync(ct) == 1;   // autocommit: the single statement is committed
+    }
+
+    // The company's OWN rows in the central master setup (CTRL_ID = the company; the default rows, CTRL_ID blank, are never counted).
+    public const string CountCompanySetupSql = "SELECT COUNT(*) FROM CLASSICNEW.MOBILE_MASTER_CONFIG WHERE CTRL_ID = :id";
+    public async Task<int> CountCompanySetup(long ctrlId, CancellationToken ct = default)
+    {
+        using var con = new OracleConnection(_cs);
+        await con.OpenAsync(ct);
+        using var cmd = con.CreateCommand();
+        cmd.BindByName = true;
+        cmd.CommandText = CountCompanySetupSql;
+        cmd.Parameters.Add("id", OracleDbType.Int64).Value = ctrlId;
+        return Convert.ToInt32(await cmd.ExecuteScalarAsync(ct));
+    }
+
+    // Delete a company row (Classic staff only, after typing its login): its own master setup rows first (they reference it), then the row,
+    // in ONE transaction. The login must match, so a wrong id deletes nothing. false = nothing deleted.
+    public const string DeleteCompanySetupSql = "DELETE FROM CLASSICNEW.MOBILE_MASTER_CONFIG WHERE CTRL_ID = :id";
+    public const string DeleteCompanySql = "DELETE FROM CLASSICNEW.MOBILE_CONTROL WHERE CTRL_ID = :id AND UPPER(TRIM(USER_ID)) = UPPER(TRIM(:u))";
+    public async Task<bool> DeleteCompany(long ctrlId, string userId, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(userId)) throw new ArgumentException("The company login is needed.");
+        using var con = new OracleConnection(_cs);
+        await con.OpenAsync(ct);
+        using var tx = con.BeginTransaction();   // not committed (error, or no matching row) = rolled back
+        using (var setup = con.CreateCommand())
+        {
+            setup.Transaction = tx; setup.BindByName = true;
+            setup.CommandText = DeleteCompanySetupSql;
+            setup.Parameters.Add("id", OracleDbType.Int64).Value = ctrlId;
+            await setup.ExecuteNonQueryAsync(ct);
+        }
+        using var cmd = con.CreateCommand();
+        cmd.Transaction = tx; cmd.BindByName = true;
+        cmd.CommandText = DeleteCompanySql;
+        cmd.Parameters.Add("id", OracleDbType.Int64).Value = ctrlId;
+        cmd.Parameters.Add("u", OracleDbType.Varchar2).Value = userId;
+        if (await cmd.ExecuteNonQueryAsync(ct) != 1) { tx.Rollback(); return false; }
+        tx.Commit();
+        return true;
     }
 
     // Activate Phone (Classic staff only): one new row for the phone, copied from the company row; returns its CTRL_ID.
@@ -131,6 +171,60 @@ public class ControlRepository
         id.CommandText = "SELECT CTRL_ID FROM CLASSICNEW.MOBILE_CONTROL WHERE PHONE_ID = :pk AND TRIM(USER_ID) IS NULL AND STATUS = 'Y'";
         id.Parameters.Add("pk", OracleDbType.Varchar2).Value = key;
         return Convert.ToInt64(await id.ExecuteScalarAsync(ct));
+    }
+
+    // New (Classic staff only): one new phone row with typed details, no company row needed; returns its CTRL_ID. USER_ID, PASSWORD_HASH and
+    // API_KEY_HASH stay blank = a phone row. ORA-00001 (IsDuplicateLogin) = the phone already has an active row.
+    public const string InsertPhoneRowSql = "INSERT INTO CLASSICNEW.MOBILE_CONTROL (CTRL_ID, CLIENT_NAME_DISPLAY, LOCA, UNIT, MAIN_UNIT, SCHEMA_NAME, DOC_YEAR, IP_ADDRESS, " +
+        "HOSTED_PORT, API2_KEY, TOKEN_MINUTES, DATABASE_PORT, DATABASE_NAME, STATUS, MOBILE_ACTIVE_DATE, MOBILE_VALIDITY, PHONE_ID, ACTIVATED_BY, ACTIVATED_ON) " +
+        "VALUES (SEQ_MOBILE_CONTROL.NEXTVAL, :b_name, :b_loca, :b_unit, :b_main, :b_schema, :b_doc, :b_ip, :b_hp, :b_key, :b_tm, :b_dbp, :b_db, 'Y', :b_ad, :b_mv, " +
+        ":b_phone, :b_by, SYSDATE) RETURNING CTRL_ID INTO :b_rid";
+    public async Task<long> InsertPhoneRow(ControlRow c, string activatedBy, CancellationToken ct = default)
+    {
+        if (ControlValidator.Validate(c, phoneRow: true).Errors is { Count: > 0 } bad) throw new ArgumentException(bad[0]);
+        using var con = new OracleConnection(_cs);
+        await con.OpenAsync(ct);
+        using var cmd = con.CreateCommand();
+        cmd.BindByName = true;
+        cmd.CommandText = InsertPhoneRowSql;
+        BindPhoneRow(cmd, c);
+        cmd.Parameters.Add("b_by", OracleDbType.Varchar2).Value = activatedBy.Length > 30 ? activatedBy[..30] : activatedBy;
+        var rid = cmd.Parameters.Add("b_rid", OracleDbType.Int64, System.Data.ParameterDirection.Output);
+        await cmd.ExecuteNonQueryAsync(ct);
+        return Convert.ToInt64(rid.Value.ToString());
+    }
+
+    // the details of a phone row, the same binds for New and Edit
+    static void BindPhoneRow(OracleCommand cmd, ControlRow c)
+    {
+        void P(string n, OracleDbType t, object? v) => cmd.Parameters.Add(n, t).Value = V(v);
+        P("b_name", OracleDbType.Varchar2, c.ClientName.Trim()); P("b_loca", OracleDbType.Varchar2, Nul(c.Loca)); P("b_unit", OracleDbType.Varchar2, Nul(c.Unit));
+        P("b_main", OracleDbType.Varchar2, Nul(c.MainUnit)); P("b_schema", OracleDbType.Varchar2, c.SchemaName.Trim().ToUpperInvariant()); P("b_doc", OracleDbType.Varchar2, Nul(c.DocYear));
+        P("b_ip", OracleDbType.Varchar2, c.IpAddress.Trim()); P("b_hp", OracleDbType.Int32, c.HostedPort); P("b_key", OracleDbType.Varchar2, Nul(c.Api2Key));
+        P("b_tm", OracleDbType.Int32, c.TokenMinutes); P("b_dbp", OracleDbType.Int32, c.DatabasePort); P("b_db", OracleDbType.Varchar2, c.DatabaseName.Trim());
+        P("b_ad", OracleDbType.Date, c.ActiveDate?.Date); P("b_mv", OracleDbType.Date, c.Validity?.Date);
+        P("b_phone", OracleDbType.Varchar2, DeviceRepository.DeviceKey(c.PhoneId!));   // letters and digits only, upper case
+    }
+
+    // Edit (Classic staff only): the details and status of one phone row. The Phone ID is only compared, never changed (another phone must not
+    // take over this phone's secret key); a company row (USER_ID filled) is never matched. false = nothing changed.
+    // ORA-00001 (IsDuplicateLogin) = made active while another row of this phone is active.
+    public const string UpdatePhoneRowSql = "UPDATE CLASSICNEW.MOBILE_CONTROL SET CLIENT_NAME_DISPLAY = :b_name, LOCA = :b_loca, UNIT = :b_unit, MAIN_UNIT = :b_main, " +
+        "SCHEMA_NAME = :b_schema, DOC_YEAR = :b_doc, IP_ADDRESS = :b_ip, HOSTED_PORT = :b_hp, API2_KEY = :b_key, TOKEN_MINUTES = :b_tm, DATABASE_PORT = :b_dbp, " +
+        "DATABASE_NAME = :b_db, STATUS = :b_st, MOBILE_ACTIVE_DATE = :b_ad, MOBILE_VALIDITY = :b_mv " +
+        "WHERE CTRL_ID = :b_id AND TRIM(USER_ID) IS NULL AND UPPER(REGEXP_REPLACE(PHONE_ID, '[^A-Za-z0-9]', '')) = :b_phone";
+    public async Task<bool> UpdatePhoneRow(ControlRow c, CancellationToken ct = default)
+    {
+        if (ControlValidator.Validate(c, phoneRow: true).Errors is { Count: > 0 } bad) throw new ArgumentException(bad[0]);
+        using var con = new OracleConnection(_cs);
+        await con.OpenAsync(ct);
+        using var cmd = con.CreateCommand();
+        cmd.BindByName = true;
+        cmd.CommandText = UpdatePhoneRowSql;
+        BindPhoneRow(cmd, c);
+        cmd.Parameters.Add("b_st", OracleDbType.Varchar2).Value = c.Active ? "Y" : "N";
+        cmd.Parameters.Add("b_id", OracleDbType.Int64).Value = c.CtrlId;
+        return await cmd.ExecuteNonQueryAsync(ct) == 1;   // autocommit: the single statement is committed
     }
 
     // the single active row of this login (the unique index guarantees at most one); null = unknown login / none active

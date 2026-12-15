@@ -11,7 +11,9 @@ namespace Mobile.Common;
 //                  no rows = the user may use every unit; rows = only their UNITs (MVC: the phone's UNIT must be one of them).
 //                  OPTIONS  UserColumn=USER_ORA  UnitColumn=UNIT  LocaColumn=LOCA (empty = no LOCA filter)
 //                           AllowColumn=API_ALLOW;AllowValues=1  (the column that says "may use the mobile app").
-// user-login OPTIONS for the phone login: PasswordColumn, PasswordFormat (PasswordCheck), PhoneColumn=PHONE_ID, PhoneFormat=Hmac.
+// user-login OPTIONS for the phone login: PasswordColumn, PasswordFormat (PasswordCheck), PhoneColumn=PHONE_ID, PhoneFormat=Hmac,
+//                  PhoneCheck=Machine (sql\20_phone_check_by_machine.sql: the phone is checked in M_MACHINE only, so one user can use several phones;
+//                  not set = the phone must also be the user's own in PhoneColumn, one phone per user).
 public static class UserGate
 {
     public const string UserLogin = "user-login", SchemaLink = "user-schema-link";
@@ -45,6 +47,8 @@ public static class UserGate
     public static string PasswordColumn(MasterItem login) => ErpPasswordColumn;
     public static string PasswordFormat(MasterItem login) => ErpPasswordFormat;
     public static string PhoneColumn(MasterItem login) => Ident.Need(login.Opt("PhoneColumn", "PHONE_ID"), "PhoneColumn of " + login.ItemKey);
+    // true = any valid user on any phone that is on a machine (M_MACHINE); false = the phone must be the user's own in USER_JAG
+    public static bool PhoneByMachine(MasterItem login) => login.Opt("PhoneCheck", "").Equals("Machine", StringComparison.OrdinalIgnoreCase);
     public static string PhoneFormat(MasterItem login) => login.Opt("PhoneFormat", "Hmac");
 
     // Items that are never served to phones as masters: the user list once it is used by the server-side phone login (PasswordColumn or

@@ -22,6 +22,7 @@ public sealed class MainForm : Form
     // toolbar (first element of the window); buttons that do not apply yet are greyed out
     readonly ToolStripButton _close = Ui.Tool("Close", 0xE711, enabled: true);
     readonly ToolStripButton _new = Ui.Tool("New", 0xE710);
+    readonly ToolStripButton _edit = Ui.Tool("Edit", 0xE70F);
     readonly ToolStripButton _delete = Ui.Tool("Delete", 0xE74D);
     readonly ToolStripButton _activate = Ui.Tool("Activate phone...", 0xE8EA);
     readonly ToolStripButton _deactivate = Ui.Tool("Deactivate", 0xE71A);
@@ -79,14 +80,15 @@ public sealed class MainForm : Form
         _grid.GridColor = Color.FromArgb(214, 219, 227);
 
         _bar.Renderer = new ToolbarRenderer { Danger = _delete };
-        foreach (var b in new[] { _close, _new, _delete, _activate, _deactivate, _enable, _reissue, _client, _decode })
+        foreach (var b in new[] { _close, _new, _edit, _delete, _activate, _deactivate, _enable, _reissue, _client, _decode })
         {
             b.Image = Ui.Glyph((int)b.Tag!, LogicalToDeviceUnits(16), b == _delete ? Color.FromArgb(185, 28, 28) : slate);
             _bar.Items.Add(b); _bar.Items.Add(new ToolStripSeparator());
         }
         _bar.Items.Add(_mode);
-        _new.ToolTipText = "Add a new phone row (empty form, whatever row is selected)";
-        _delete.ToolTipText = "Delete the selected phone row for good";
+        _new.ToolTipText = "Add a new phone row: type all its details, or copy them from an existing row";
+        _edit.ToolTipText = "Change the selected phone row, or make it active again (company rows are edited in MobileKeyManager)";
+        _delete.ToolTipText = "Delete the selected row for good (a company row: its login must be typed first)";
         var title = new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, ColumnCount = 2, Padding = new Padding(8, 6, 8, 4) };
         var icon = new PictureBox { Size = new Size(38, 38), SizeMode = PictureBoxSizeMode.CenterImage, BackColor = Color.FromArgb(225, 234, 248), Image = Ui.Glyph(0xE8EA, LogicalToDeviceUnits(22), slate) };
         title.Controls.Add(icon, 0, 0); title.SetRowSpan(icon, 2);
@@ -107,7 +109,8 @@ public sealed class MainForm : Form
         _grid.MouseDown += (_, e) => { if (_grid.HitTest(e.X, e.Y).Type == DataGridViewHitTestType.None) _grid.ClearSelection(); };
         _grid.KeyDown += (_, e) => { if (e.KeyCode == Keys.Escape) _grid.ClearSelection(); };
         _close.Click += (_, _) => Close();
-        _new.Click += async (_, _) => await ActivateAsync(null);
+        _new.Click += async (_, _) => await NewAsync();
+        _edit.Click += async (_, _) => await EditAsync();
         _delete.Click += async (_, _) => await DeleteAsync();
         _activate.Click += async (_, _) => await ActivateAsync(Selected());
         _deactivate.Click += async (_, _) => await SetStatusAsync(false);
@@ -196,7 +199,8 @@ public sealed class MainForm : Form
         if (r != null && IsCompanyLock(r)) r = null;   // company-lock rows are shown for information; the per-phone actions do not apply
         _activate.Enabled = _repo != null && Selected() is not { Active: true };   // an active row is already activated
         _new.Enabled = _repo != null;
-        _delete.Enabled = r != null;   // phone rows only: a company row holds the company's login
+        _edit.Enabled = r != null;   // phone rows only
+        _delete.Enabled = _repo != null && Selected() != null;   // a company row asks for its login first
         _deactivate.Enabled = r is { Active: true };
         _enable.Enabled = r is { Active: false };
         _reissue.Enabled = r is { Active: true, SecretHash: not null };
@@ -205,29 +209,69 @@ public sealed class MainForm : Form
     }
 
     // ---------------------------------------------------------------- actions
-    // from = the row whose phone and company fill the form (Activate phone); null = empty form (New)
-    async Task ActivateAsync(ControlRow? from)
+    // New: a phone row with typed details (no active company row needed)
+    async Task NewAsync()
     {
         if (_repo == null) return;
-        var companies = _all.Where(r => !r.IsPhoneRow && r.Active && r.IsCurrent(DateTime.Today)).OrderBy(r => r.ClientName).ToList();
-        if (companies.Count == 0) { MessageBox.Show(this, "There is no active company row to activate a phone for.", Text); return; }
-        using var dlg = new ActivateDialog(companies, Font, from);
+        using var dlg = new NewPhoneDialog(_all, Font);
         _mode.Text = "NEW";
+        try { if (dlg.ShowDialog(this) != DialogResult.OK) return; }
+        finally { _mode.Text = "VIEW"; }
+        var row = dlg.Result;
+        await InsertAsync(row.PhoneId!, row.ClientName, () => _repo.InsertPhoneRow(row, ActivatedBy));
+    }
+
+    // Edit: the details, dates and status of the selected phone row
+    async Task EditAsync()
+    {
+        var r = Selected(); if (r is not { IsPhoneRow: true } || _repo == null) return;
+        using var dlg = new NewPhoneDialog(_all, Font, r);
+        _mode.Text = "EDIT";
         try { if (dlg.ShowDialog(this) != DialogResult.OK) return; }
         finally { _mode.Text = "VIEW"; }
         try
         {
-            var existing = await _repo.FindByPhone(dlg.PhoneId);
+            if (!await _repo.UpdatePhoneRow(dlg.Result))
+            { await LoadAsync(); MessageBox.Show(this, "Nothing was saved: the row no longer exists. The list has been refreshed.", Text); return; }
+            await LoadAsync(r.CtrlId);
+            MessageBox.Show(this, $"Row {r.CtrlId} saved ({(dlg.Result.Active ? "active" : "deactivated")})." +
+                (r.SecretHash == null || !dlg.Result.Active ? "" : "\n\nThe phone gets the changes at its next renewal. If it shows the Activate screen, or needs them now: " +
+                    "click Re-issue activation, then press Activate on the phone."), Text, MessageBoxButtons.OK, MessageBoxIcon.Information);
+        }
+        catch (Exception ex) when (ControlRepository.IsDuplicateLogin(ex))
+        { MessageBox.Show(this, "Nothing was saved: another active row already has this phone. Deactivate it first.", Text, MessageBoxButtons.OK, MessageBoxIcon.Warning); }
+        catch (Exception ex)
+        { MessageBox.Show(this, "The row could not be saved (nothing was changed):\n" + Ui.FirstLine(ex.Message), Text, MessageBoxButtons.OK, MessageBoxIcon.Warning); }
+    }
+
+    // Activate phone: from = the row whose phone and company fill the form; the details are copied from an active company row
+    async Task ActivateAsync(ControlRow? from)
+    {
+        if (_repo == null) return;
+        var companies = _all.Where(r => !r.IsPhoneRow && r.Active && r.IsCurrent(DateTime.Today)).OrderBy(r => r.ClientName).ToList();
+        if (companies.Count == 0) { MessageBox.Show(this, "There is no active company row (with valid dates) to copy from.\n\nUse New instead: there you can type the details yourself.", Text); return; }
+        using var dlg = new ActivateDialog(companies, Font, from);
+        _mode.Text = "NEW";
+        try { if (dlg.ShowDialog(this) != DialogResult.OK) return; }
+        finally { _mode.Text = "VIEW"; }
+        await InsertAsync(dlg.PhoneId, dlg.Company.ClientName, () => _repo.InsertPhone(dlg.Company.CtrlId, dlg.PhoneId, dlg.ValidFrom, dlg.ValidTo, ActivatedBy));
+    }
+
+    async Task InsertAsync(string phoneId, string company, Func<Task<long>> insert)
+    {
+        if (_repo == null) return;
+        try
+        {
+            var existing = await _repo.FindByPhone(phoneId);
             if (existing is { Active: true })
             {
                 MessageBox.Show(this, $"Phone {existing.PhoneKey} is already active for {existing.ClientName} (Id {existing.CtrlId}).\nDeactivate that row first.",
                     Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
-            var id = await _repo.InsertPhone(dlg.Company.CtrlId, dlg.PhoneId, dlg.ValidFrom, dlg.ValidTo, ActivatedBy);
-            var row = new ControlRow { CtrlId = id, PhoneId = PhoneIds.Key(dlg.PhoneId) };
+            var id = await insert();
             await LoadAsync(id);
-            MessageBox.Show(this, $"Phone {row.PhoneKey} activated for {dlg.Company.ClientName} (Id {id}).\n\n" +
+            MessageBox.Show(this, $"Phone {PhoneIds.Key(phoneId)} activated for {company} (Id {id}).\n\n" +
                                   "Next: register it at the client (USER_JAG, and M_MACHINE), then the user presses Activate on the phone.",
                 Text, MessageBoxButtons.OK, MessageBoxIcon.Information);
         }
@@ -239,7 +283,8 @@ public sealed class MainForm : Form
 
     async Task DeleteAsync()
     {
-        var r = Selected(); if (r is not { IsPhoneRow: true } || _repo == null) return;
+        var r = Selected(); if (r == null || _repo == null) return;
+        if (!r.IsPhoneRow) { await DeleteCompanyAsync(r); return; }
         var q = $"Delete the row of phone {r.PhoneKey} for {r.ClientName} (Id {r.CtrlId}, {(r.Active ? "ACTIVE" : "deactivated")})?\n\n" +
                 "The row is removed for good and cannot be brought back. To stop a phone but keep its record, use Deactivate instead.\n\n" +
                 (r.Active ? "The phone stops at its next renewal at API 1. " : "") +
@@ -253,6 +298,23 @@ public sealed class MainForm : Form
         }
         catch (Exception ex)
         { MessageBox.Show(this, "The row could not be deleted (nothing was changed):\n" + Ui.FirstLine(ex.Message), Text, MessageBoxButtons.OK, MessageBoxIcon.Warning); }
+    }
+
+    // a company row: its login, password, keys and own setup rows go for good, so the login must be typed
+    async Task DeleteCompanyAsync(ControlRow r)
+    {
+        if (_repo == null) return;
+        try
+        {
+            var setup = await _repo.CountCompanySetup(r.CtrlId);
+            using var dlg = new DeleteCompanyDialog(r, setup, Font);
+            if (dlg.ShowDialog(this) != DialogResult.OK) return;
+            var done = await _repo.DeleteCompany(r.CtrlId, r.UserId);
+            await LoadAsync();
+            if (!done) MessageBox.Show(this, "Nothing was deleted: the row no longer exists, or its login has changed. The list has been refreshed.", Text);
+        }
+        catch (Exception ex)
+        { MessageBox.Show(this, "The company row could not be deleted (nothing was changed):\n" + Ui.FirstLine(ex.Message), Text, MessageBoxButtons.OK, MessageBoxIcon.Warning); }
     }
 
     async Task SetStatusAsync(bool active)

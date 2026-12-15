@@ -118,6 +118,16 @@ public class UserGateTests
         Assert.Equal("AMRITA", q.Binds["u"]); Assert.Equal("ABC123", q.Binds["ph"]);
     }
 
+    [Fact] public void Phone_is_checked_by_machine_only_when_the_option_says_so()
+    {
+        var l = PhoneLogin();
+        Assert.False(UserGate.PhoneByMachine(l));   // not set: one phone per user, as before
+        l.Options["PhoneCheck"] = "machine";
+        Assert.True(UserGate.PhoneByMachine(l));
+        l.Options["PhoneCheck"] = "Other";
+        Assert.False(UserGate.PhoneByMachine(l));
+    }
+
     [Fact] public void User_list_with_password_column_is_not_served_as_a_master()
     {
         Assert.False(UserGate.IsHiddenMaster(Login()));
