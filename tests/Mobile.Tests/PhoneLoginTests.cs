@@ -229,6 +229,25 @@ public class PhoneLoginTests
         Assert.Throws<InvalidOperationException>(() => UserJagPhone.CheckedByMachine("X; DROP"));
     }
 
+    [Fact] public void One_user_can_hold_several_phones_in_one_column()
+    {
+        var a = PhoneIds.Hmac("F2FF51F2157F814D", "0123456789abcdef0123456789abcdef");
+        var b = PhoneIds.Hmac("DDE4FCD60D43589C", "0123456789abcdef0123456789abcdef");
+        var both = PhoneList.Add(PhoneList.Add(null, a), b);
+        Assert.Equal(a + "," + b, both);
+        Assert.Equal(both, PhoneList.Add(both, a.ToLowerInvariant()));                 // no duplicate
+        Assert.True(PhoneList.Contains(both, a)); Assert.True(PhoneList.Contains(both, b)); Assert.False(PhoneList.Contains(a, b));
+        Assert.Equal(b, PhoneList.Remove(both, a));
+        Assert.Null(PhoneList.Remove(a, a));
+        Assert.Equal(new[] { a, b }, PhoneList.Split(" " + a + " ; " + b.ToLowerInvariant() + ","));
+        Assert.Equal(new[] { a, b }, PhoneList.Merge(new[] { a, null, a + "," + b }));
+        // 15 phones fit the widened column
+        Assert.True(string.Join(",", Enumerable.Repeat(a, 15)).Length <= PhoneList.ColumnLength);
+        Assert.Null(PhoneColumnSize.Problem("CLASSICNEW", "USER_JAG", "PHONE_ID", "VARCHAR2", 1000, both, PhoneList.ColumnLength));
+        Assert.Contains("MODIFY (PHONE_ID VARCHAR2(1000));", PhoneColumnSize.Problem("CLASSICNEW", "USER_JAG", "PHONE_ID", "VARCHAR2", 100, both + "," + a + "," + b + "," + a + "," + b + "," + a + "," + b + "," + a + "," + b + "," + a + "," + b, PhoneList.ColumnLength));
+        Assert.Contains("INSTR(", UserJagPhone.UsersWithPhone("CLASSICNEW", "PHONE_ID", a).Sql);
+    }
+
     [Fact] public void Short_phone_column_is_named_with_its_fix_before_writing()
     {
         var stored = PhoneIds.Hmac("F2FF51F2157F814D", "0123456789abcdef0123456789abcdef");

@@ -15,10 +15,12 @@ public sealed class MainForm : Form
     ControlRepository? _repo;
     List<ControlRow> _all = new();
 
-    readonly TextBox _host = new(), _port = new(), _service = new(), _user = new(), _pass = new() { UseSystemPasswordChar = true };
+    string _dbName = "";   // database connected to now (CLASSICDEV / VSPLCLIENT / ...), "" = none
+    readonly Label _dbLabel = new() { AutoSize = true, Font = new Font("Segoe UI", 10.5f, FontStyle.Bold), Margin = new Padding(6, 9, 10, 0), Text = "Not connected" };
+    readonly Label _dbInfo = new() { AutoSize = true, ForeColor = SystemColors.GrayText, Margin = new Padding(0, 11, 10, 0) };
     readonly TextBox _filter = new() { PlaceholderText = "type to filter by Phone ID, company, LOCA or unit" };
     readonly CheckBox _showInactive = new() { Text = "Show deactivated", AutoSize = true, Checked = true };
-    readonly Button _connect = new() { Text = "Connect" }, _refresh = new() { Text = "Refresh", Enabled = false };
+    readonly Button _connect = new() { Text = "Choose database..." }, _refresh = new() { Text = "Refresh", Enabled = false };
     // toolbar (first element of the window); buttons that do not apply yet are greyed out
     readonly ToolStripButton _close = Ui.Tool("Close", 0xE711, enabled: true);
     readonly ToolStripButton _new = Ui.Tool("New", 0xE710);
@@ -48,13 +50,10 @@ public sealed class MainForm : Form
         Text = "Classic Staff Master - phone activation (ClassicERP Mobile)";
         AutoScaleDimensions = new SizeF(96F, 96F); AutoScaleMode = AutoScaleMode.Dpi;
         Font = new Font("Segoe UI", 9.5f); StartPosition = FormStartPosition.CenterScreen; MinimumSize = new Size(1000, 560);
-        _host.Text = _s.Host; _port.Text = _s.Port; _service.Text = _s.Service; _user.Text = _s.User;
 
-        var db = new GroupBox { Text = "Classic database (CLASSICNEW)", Dock = DockStyle.Top, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Padding = new Padding(8, 4, 8, 8) };
+        var db = new GroupBox { Text = "Classic database (CLASSICNEW) - where the data comes from", Dock = DockStyle.Top, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Padding = new Padding(8, 4, 8, 8) };
         var dbFlow = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = true };
-        void Field(string label, TextBox t, int w) { dbFlow.Controls.Add(new Label { Text = label, AutoSize = true, Margin = new Padding(6, 8, 2, 0) }); t.Width = w; t.Margin = new Padding(0, 4, 8, 0); dbFlow.Controls.Add(t); }
-        Field("Host", _host, 150); Field("Port", _port, 60); Field("Service", _service, 130); Field("User", _user, 130); Field("Password", _pass, 150);
-        Ui.Btn(_connect); dbFlow.Controls.Add(_connect);
+        Ui.Btn(_connect); dbFlow.Controls.Add(_connect); dbFlow.Controls.Add(_dbLabel); dbFlow.Controls.Add(_dbInfo);
         db.Controls.Add(dbFlow);
 
         var top = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Padding = new Padding(4) };
@@ -101,6 +100,7 @@ public sealed class MainForm : Form
         Controls.Add(_grid); Controls.Add(_showing); Controls.Add(top); Controls.Add(db); Controls.Add(title); Controls.Add(_bar); Controls.Add(strip);
 
         _connect.Click += async (_, _) => await ConnectAsync();
+        Shown += async (_, _) => await ConnectAsync();   // ask CLASSICDEV or VSPLCLIENT at start
         _refresh.Click += async (_, _) => await LoadAsync();
         _filter.TextChanged += (_, _) => Fill();
         _showInactive.CheckedChanged += (_, _) => Fill();
@@ -116,7 +116,7 @@ public sealed class MainForm : Form
         _deactivate.Click += async (_, _) => await SetStatusAsync(false);
         _enable.Click += async (_, _) => await SetStatusAsync(true);
         _reissue.Click += async (_, _) => await ReissueAsync();
-        _client.Click += (_, _) => { if (Selected() is { } r) { using var d = new ClientDialog(r, Font); d.ShowDialog(this); } };
+        _client.Click += (_, _) => { if (Selected() is { } r) { using var d = new ClientDialog(r, Font, _dbName == "" ? null : (_dbName, _s.Host, int.TryParse(_s.Port, out var cp) ? cp : 1521)); d.ShowDialog(this); } };
         _decode.Click += async (_, _) => await DecodeAsync();
     }
 
@@ -132,12 +132,26 @@ public sealed class MainForm : Form
     // ---------------------------------------------------------------- connection / list
     async Task ConnectAsync()
     {
-        if (!int.TryParse(_port.Text, out var port) || _host.Text.Trim() == "" || _service.Text.Trim() == "" || _user.Text.Trim() == "" || _pass.Text == "")
-        { MessageBox.Show(this, "Fill in host, port, service, user and password.", Text); return; }
-        _s.Host = _host.Text.Trim(); _s.Port = _port.Text.Trim(); _s.Service = _service.Text.Trim(); _s.User = _user.Text.Trim(); _s.Save();
-        var cs = $"User Id={_user.Text.Trim()};Password={_pass.Text};Data Source=//{_host.Text.Trim()}:{port}/{_service.Text.Trim()};Connection Timeout=20";
+        using var dlg = new DatabaseDialog(_s, Font);
+        if (dlg.ShowDialog(this) != DialogResult.OK) return;   // Cancel keeps the database in use
+        _s.Host = dlg.Host; _s.Port = dlg.Port.ToString(); _s.Service = dlg.Service; _s.User = dlg.User; _s.Save();   // never the password
+        _repo = null; _all = new(); Fill();   // nothing of the previous database stays on screen
+        _dbName = dlg.Service;
+        ShowDatabase(dlg.User, dlg.Host, dlg.Port);
+        // built with the builder so a password with ; = or quotes is passed through unchanged
+        var cs = new Oracle.ManagedDataAccess.Client.OracleConnectionStringBuilder
+            { UserID = dlg.User, Password = dlg.Password, DataSource = $"//{dlg.Host}:{dlg.Port}/{dlg.Service}", ConnectionTimeout = 20 }.ConnectionString;
         _repo = new ControlRepository(cs);
         await LoadAsync();
+    }
+
+    // says on screen, in the title bar and in the status line which database the rows come from (and so which one is changed)
+    void ShowDatabase(string? user = null, string? host = null, int port = 0)
+    {
+        _dbLabel.Text = _dbName == "" ? "Not connected" : _dbName;
+        _dbLabel.ForeColor = _dbName == "" ? SystemColors.ControlText : Color.FromArgb(185, 28, 28);
+        _dbInfo.Text = _dbName == "" || host == null ? "" : $"{user}@{host}:{port}/{_dbName}";
+        Text = "Classic Staff Master - phone activation (ClassicERP Mobile)" + (_dbName == "" ? "" : " - " + _dbName);
     }
 
     async Task LoadAsync(long? select = null)
@@ -150,14 +164,15 @@ public sealed class MainForm : Form
             _refresh.Enabled = true;
             Fill(select);
             var phones = _all.Count(r => r.IsPhoneRow);
-            _status.Text = $"Connected to {_service.Text.Trim()} - {phones + _all.Count(IsCompanyLock)} phone(s), {_all.Count(r => !r.IsPhoneRow && r.Active)} active company row(s)." +
+            _status.Text = $"Connected to {_dbName} - {phones + _all.Count(IsCompanyLock)} phone(s), {_all.Count(r => !r.IsPhoneRow && r.Active)} active company row(s)." +
                            (_cfg.CanDecode ? "   Decode secret key is ON." : "");
         }
         catch (Exception ex)
         {
-            _repo = null; _refresh.Enabled = false; _all.Clear(); Fill();
+            var failed = _dbName;
+            _repo = null; _refresh.Enabled = false; _all.Clear(); Fill(); _dbName = ""; ShowDatabase();
             _status.Text = "Not connected.";
-            MessageBox.Show(this, "Could not read MOBILE_CONTROL (has sql\\14_phone_activation.sql been run?):\n" + Ui.FirstLine(ex.Message), Text,
+            MessageBox.Show(this, $"Could not read MOBILE_CONTROL in {failed} (has sql\\14_phone_activation.sql been run?):\n" + Ui.FirstLine(ex.Message), Text,
                 MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
         finally { UseWaitCursor = false; }

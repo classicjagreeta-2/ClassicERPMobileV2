@@ -29,7 +29,9 @@ public static class UserGateApi
         {
             var byMachine = UserGate.PhoneByMachine(login);
             if (byMachine && MachineItem(ctx) == null) return new(MachineCheckOff(ctx, log), null, null);
-            var storedPhone = PhoneIds.Stored(phoneKey, UserGate.PhoneFormat(login), phoneIdKey);
+            // PhoneCheck=None: no phone check at the client; handled like byMachine here (the USER_JAG phone checks are left out)
+            byMachine |= UserGate.PhoneNotChecked(login);
+            var storedPhone = byMachine ? "" : PhoneIds.Stored(phoneKey, UserGate.PhoneFormat(login), phoneIdKey);
             using var con = open(ctx.Row);
             await con.OpenAsync(ct);
 
@@ -85,6 +87,14 @@ public static class UserGateApi
             return Refuse(503, "login-not-set-up", "User login is not set up for this company (the 'user-login' item is missing or off).");
         try
         {
+            if (UserGate.PhoneNotChecked(login))
+            {
+                using var ncon = open(ctx.Row);
+                await ncon.OpenAsync(ct);
+                if (await Count(ncon, UserGate.BuildUserExists(login, ctx.Row, user), ct) > 0) return null;
+                log.LogWarning("API 2 call refused for control {Id}: user {User} no longer in {Table}", ctx.Row.CtrlId, user, login.Table);
+                return Refuse(403, "access-removed", "This user is no longer registered at the client. Log in again or contact the Classic Leaf2Cup Team.");
+            }
             if (UserGate.PhoneByMachine(login))
             {
                 if (MachineItem(ctx) is not { } mi) return MachineCheckOff(ctx, log);

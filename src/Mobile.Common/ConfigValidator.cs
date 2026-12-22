@@ -84,8 +84,8 @@ public static class ConfigValidator
             else if (r.ItemKey is "machine" or UserGate.SchemaLink or "user-login") e.Add("Option Locas is not for the phone / user checks.");
         }
         if (r.DocYearFilter && !r.UnitFilter) e.Add("The year filter works together with the LOCA + UNIT filter: switch that on too.");
-        if (r.ItemKey == UserGate.UserLogin && item.Options.TryGetValue("PhoneCheck", out var pc) && !pc.Equals("Machine", StringComparison.OrdinalIgnoreCase))
-            e.Add($"Option PhoneCheck '{pc}' is not known: use Machine, or leave it out (one phone per user).");
+        if (r.ItemKey == UserGate.UserLogin && item.Options.TryGetValue("PhoneCheck", out var pc) && !pc.Equals("Machine", StringComparison.OrdinalIgnoreCase) && !pc.Equals("None", StringComparison.OrdinalIgnoreCase))
+            e.Add($"Option PhoneCheck '{pc}' is not known: use Machine, None (no phone check at the client), or leave it out (the phone must be in the user's USER_JAG.PHONE_ID).");
         if (r.ItemKey == UserGate.SchemaLink)
         {
             foreach (var o in new[] { "UserColumn", "AllowColumn" })

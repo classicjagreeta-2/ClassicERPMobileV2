@@ -43,6 +43,39 @@ public static class SecretVault
     }
 }
 
+// One ERP user can have several phones (agreed 22-Dec-2026): USER_JAG.PHONE_ID holds the stored values (64-character HMAC each) separated by
+// commas. A single value (the old one-phone-per-user form) is a list of one, so nothing existing needs changing; the column must be wide
+// enough (VARCHAR2(1000) = 15 phones). Pure functions, shared by API 2 (the SQL test) and Classic Staff Master (add / take off one phone).
+public static class PhoneList
+{
+    public const string Separator = ",";
+    public const int ColumnLength = 1000;
+
+    static readonly char[] Seps = { ',', ';' };
+
+    // the phones in a stored value, normalised (upper case, no spaces / dashes / colons), without duplicates
+    public static List<string> Split(string? value) =>
+        (value ?? "").Split(Seps, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Select(PhoneIds.Key).Where(k => k.Length > 0).Distinct().ToList();
+
+    public static List<string> Merge(IEnumerable<string?> values) => values.SelectMany(Split).Distinct().ToList();
+
+    // null = no phone left (the column is then set to NULL)
+    public static string? Join(IEnumerable<string> phones) { var l = phones.ToList(); return l.Count == 0 ? null : string.Join(Separator, l); }
+
+    public static bool Contains(string? value, string phone) => Split(value).Contains(PhoneIds.Key(phone));
+
+    // the value with this phone added (kept if already there)
+    public static string Add(string? value, string phone) => Join(Split(value).Append(PhoneIds.Key(phone)).Distinct())!;
+
+    // the value without this phone; null = nothing left
+    public static string? Remove(string? value, string phone) { var k = PhoneIds.Key(phone); return Join(Split(value).Where(p => p != k)); }
+
+    // SQL: the column (comma separated) holds the phone bound as :ph (give it as PhoneIds.Key). Same cleaning of the column as before, so old single values match too.
+    public static string SqlHas(string column) =>
+        $"INSTR(',' || UPPER(REPLACE(REPLACE(REPLACE(REPLACE(TRIM({column}), ' ', ''), '-', ''), ':', ''), ';', ',')) || ',', ',' || :ph || ',') > 0";
+}
+
 // The phone's registration in the client's USER_JAG (Classic Staff Master > Register at client). Only validated identifiers in the text.
 public static class UserJagPhone
 {
@@ -53,8 +86,8 @@ public static class UserJagPhone
 
     // the users that already have this phone (the stored, encrypted value)
     public static BuiltQuery UsersWithPhone(string schema, string column, string stored) =>
-        new($"SELECT DISTINCT UPPER(TRIM(USER_ORA)) FROM {T(schema, "USER_JAG")} WHERE UPPER(TRIM({Ident.Need(column, "phone column")})) = UPPER(:ph)",
-            new() { ["ph"] = stored });
+        new($"SELECT DISTINCT UPPER(TRIM(USER_ORA)) FROM {T(schema, "USER_JAG")} WHERE {PhoneList.SqlHas(Ident.Need(column, "phone column"))}",
+            new() { ["ph"] = PhoneIds.Key(stored) });
 
     // the phone the user has now
     public static BuiltQuery PhoneOf(string schema, string column, string user) =>
@@ -101,10 +134,11 @@ public static class PhoneColumnSize
                     ["c"] = Ident.Need(column, "column").ToUpperInvariant() });
 
     // null = fine; otherwise what is wrong and the statement that fixes it. stored = the value about to be written.
-    public static string? Problem(string schema, string table, string column, string? dataType, int length, string stored)
+    // stored = the value about to be written (USER_JAG: the user's whole list of phones, with fixLength PhoneList.ColumnLength)
+    public static string? Problem(string schema, string table, string column, string? dataType, int length, string stored, int fixLength = 100)
     {
         var name = $"{schema}.{table}.{column}".ToUpperInvariant();
-        var fix = $"ALTER TABLE {schema.ToUpperInvariant()}.{table.ToUpperInvariant()} MODIFY ({column.ToUpperInvariant()} VARCHAR2(100));";
+        var fix = $"ALTER TABLE {schema.ToUpperInvariant()}.{table.ToUpperInvariant()} MODIFY ({column.ToUpperInvariant()} VARCHAR2({fixLength}));";
         if (dataType == null) return $"{name} does not exist.";
         if (dataType is not ("VARCHAR2" or "NVARCHAR2" or "CHAR" or "NCHAR")) return $"{name} is {dataType}: it must be text.\n\n{fix}";
         if (length < stored.Length)

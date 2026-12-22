@@ -21,6 +21,8 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "MobileKeyManager", "tools\M
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "ClassicStaffMaster", "tools\ClassicStaffMaster\ClassicStaffMaster.csproj", "{4564E233-AE40-4273-935A-F400F6AB121A}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "ClassicStaffMasterVbMvc", "tools\ClassicStaffMasterVbMvc\ClassicStaffMasterVbMvc.csproj", "{EF43BC3D-ADB5-4E42-B5FB-7FE410DA6761}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -115,6 +117,18 @@ Global
 		{4564E233-AE40-4273-935A-F400F6AB121A}.Release|x64.Build.0 = Release|Any CPU
 		{4564E233-AE40-4273-935A-F400F6AB121A}.Release|x86.ActiveCfg = Release|Any CPU
 		{4564E233-AE40-4273-935A-F400F6AB121A}.Release|x86.Build.0 = Release|Any CPU
+		{EF43BC3D-ADB5-4E42-B5FB-7FE410DA6761}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{EF43BC3D-ADB5-4E42-B5FB-7FE410DA6761}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{EF43BC3D-ADB5-4E42-B5FB-7FE410DA6761}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{EF43BC3D-ADB5-4E42-B5FB-7FE410DA6761}.Debug|x64.Build.0 = Debug|Any CPU
+		{EF43BC3D-ADB5-4E42-B5FB-7FE410DA6761}.Debug|x86.ActiveCfg = Debug|Any CPU
+		{EF43BC3D-ADB5-4E42-B5FB-7FE410DA6761}.Debug|x86.Build.0 = Debug|Any CPU
+		{EF43BC3D-ADB5-4E42-B5FB-7FE410DA6761}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{EF43BC3D-ADB5-4E42-B5FB-7FE410DA6761}.Release|Any CPU.Build.0 = Release|Any CPU
+		{EF43BC3D-ADB5-4E42-B5FB-7FE410DA6761}.Release|x64.ActiveCfg = Release|Any CPU
+		{EF43BC3D-ADB5-4E42-B5FB-7FE410DA6761}.Release|x64.Build.0 = Release|Any CPU
+		{EF43BC3D-ADB5-4E42-B5FB-7FE410DA6761}.Release|x86.ActiveCfg = Release|Any CPU
+		{EF43BC3D-ADB5-4E42-B5FB-7FE410DA6761}.Release|x86.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
@@ -127,5 +141,6 @@ Global
 		{B94884E2-0DB9-48AA-B1B5-1610446B8A3B} = {827E0CD3-B72D-47B6-A68D-7590B98EB39B}
 		{B1474AB8-2137-496C-AC40-3E37F38B1034} = {07C2787E-EAC7-C090-1BA3-A61EC2A24D84}
 		{4564E233-AE40-4273-935A-F400F6AB121A} = {07C2787E-EAC7-C090-1BA3-A61EC2A24D84}
+		{EF43BC3D-ADB5-4E42-B5FB-7FE410DA6761} = {07C2787E-EAC7-C090-1BA3-A61EC2A24D84}
 	EndGlobalSection
 EndGlobal

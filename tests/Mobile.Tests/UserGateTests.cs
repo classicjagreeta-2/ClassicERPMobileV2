@@ -105,7 +105,7 @@ public class UserGateTests
     [Fact] public void Phone_users_query_compares_the_stored_phone_value_as_a_bind()
     {
         var q = UserGate.BuildPhoneUsers(PhoneLogin(), Mvc(), "ABC123");
-        Assert.Contains("FROM CLASSICNEW.USER_JAG WHERE UPPER(REPLACE(REPLACE(REPLACE(TRIM(PHONE_ID)", q.Sql);
+        Assert.Contains("FROM CLASSICNEW.USER_JAG WHERE INSTR(',' || UPPER(REPLACE(REPLACE(REPLACE(REPLACE(TRIM(PHONE_ID)", q.Sql);
         Assert.Equal("ABC123", q.Binds["ph"]);
     }
 
@@ -113,7 +113,7 @@ public class UserGateTests
     {
         var q = UserGate.BuildStillRegistered(PhoneLogin(), Mvc(), "AMRITA", "ABC123");
         Assert.Equal("SELECT COUNT(*) FROM CLASSICNEW.USER_JAG WHERE UPPER(TRIM(USER_ORA)) = UPPER(:u) AND " +
-                     "UPPER(REPLACE(REPLACE(REPLACE(TRIM(PHONE_ID), ' ', ''), '-', ''), ':', '')) = :ph AND " +
+                     "INSTR(',' || UPPER(REPLACE(REPLACE(REPLACE(REPLACE(TRIM(PHONE_ID), ' ', ''), '-', ''), ':', ''), ';', ',')) || ',', ',' || :ph || ',') > 0 AND " +
                      "UPPER(TRIM(USER_ROLE)) IN (UPPER(:f0), UPPER(:f1))", q.Sql);
         Assert.Equal("AMRITA", q.Binds["u"]); Assert.Equal("ABC123", q.Binds["ph"]);
     }
@@ -126,6 +126,14 @@ public class UserGateTests
         Assert.True(UserGate.PhoneByMachine(l));
         l.Options["PhoneCheck"] = "Other";
         Assert.False(UserGate.PhoneByMachine(l));
+    }
+
+    [Fact] public void Phone_check_none_means_no_phone_check_at_the_client()
+    {
+        var l = PhoneLogin();
+        Assert.False(UserGate.PhoneNotChecked(l));
+        l.Options["PhoneCheck"] = "none";
+        Assert.True(UserGate.PhoneNotChecked(l)); Assert.False(UserGate.PhoneByMachine(l));
     }
 
     [Fact] public void User_list_with_password_column_is_not_served_as_a_master()

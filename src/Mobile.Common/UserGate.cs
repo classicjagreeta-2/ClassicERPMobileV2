@@ -13,7 +13,7 @@ namespace Mobile.Common;
 //                           AllowColumn=API_ALLOW;AllowValues=1  (the column that says "may use the mobile app").
 // user-login OPTIONS for the phone login: PasswordColumn, PasswordFormat (PasswordCheck), PhoneColumn=PHONE_ID, PhoneFormat=Hmac,
 //                  PhoneCheck=Machine (sql\20_phone_check_by_machine.sql: the phone is checked in M_MACHINE only, so one user can use several phones;
-//                  not set = the phone must also be the user's own in PhoneColumn, one phone per user).
+//                  not set = the phone must also be one of the user's own in PhoneColumn, which holds all the user's phones, comma separated).
 public static class UserGate
 {
     public const string UserLogin = "user-login", SchemaLink = "user-schema-link";
@@ -49,6 +49,9 @@ public static class UserGate
     public static string PhoneColumn(MasterItem login) => Ident.Need(login.Opt("PhoneColumn", "PHONE_ID"), "PhoneColumn of " + login.ItemKey);
     // true = any valid user on any phone that is on a machine (M_MACHINE); false = the phone must be the user's own in USER_JAG
     public static bool PhoneByMachine(MasterItem login) => login.Opt("PhoneCheck", "").Equals("Machine", StringComparison.OrdinalIgnoreCase);
+    // true = no phone check at the client at all (PhoneCheck=None, agreed 22-Dec-2026): any valid ERP user (role, password, units) can log in on any
+    // phone API 1 has activated; neither USER_JAG.PHONE_ID nor M_MACHINE is looked at (the 'machine' item must be off for the company).
+    public static bool PhoneNotChecked(MasterItem login) => login.Opt("PhoneCheck", "").Equals("None", StringComparison.OrdinalIgnoreCase);
     public static string PhoneFormat(MasterItem login) => login.Opt("PhoneFormat", "Hmac");
 
     // Items that are never served to phones as masters: the user list once it is used by the server-side phone login (PasswordColumn or
@@ -76,8 +79,8 @@ public static class UserGate
         if (login.Columns.Count == 0) throw new InvalidOperationException(login.ItemKey + " has no user column");
         var col = PhoneColumn(login);
         return new BuiltQuery($"SELECT DISTINCT UPPER(TRIM({login.Columns[0]})) FROM {Table(login, row)} " +
-                              $"WHERE UPPER(REPLACE(REPLACE(REPLACE(TRIM({col}), ' ', ''), '-', ''), ':', '')) = :ph",
-            new Dictionary<string, object?> { ["ph"] = storedPhone });
+                              $"WHERE {PhoneList.SqlHas(col)}",
+            new Dictionary<string, object?> { ["ph"] = PhoneIds.Key(storedPhone) });
     }
 
     // every data call of a phone that logged in with POST /auth/login: the user is still in USER_JAG (role filter) AND this phone is still
@@ -87,9 +90,8 @@ public static class UserGate
         MasterQuery.Validate(login, row);
         if (login.Columns.Count == 0) throw new InvalidOperationException(login.ItemKey + " has no user column");
         var col = PhoneColumn(login);
-        var binds = new Dictionary<string, object?> { ["u"] = user, ["ph"] = storedPhone };
-        var where = new List<string> { $"UPPER(TRIM({login.Columns[0]})) = UPPER(:u)",
-                                       $"UPPER(REPLACE(REPLACE(REPLACE(TRIM({col}), ' ', ''), '-', ''), ':', '')) = :ph" };
+        var binds = new Dictionary<string, object?> { ["u"] = user, ["ph"] = PhoneIds.Key(storedPhone) };
+        var where = new List<string> { $"UPPER(TRIM({login.Columns[0]})) = UPPER(:u)", PhoneList.SqlHas(col) };
         AddFilter(login, where, binds);
         return new BuiltQuery($"SELECT COUNT(*) FROM {Table(login, row)} WHERE {string.Join(" AND ", where)}", binds);
     }
