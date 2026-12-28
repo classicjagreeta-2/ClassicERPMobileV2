@@ -136,13 +136,25 @@ public class UserGateTests
         Assert.True(UserGate.PhoneNotChecked(l)); Assert.False(UserGate.PhoneByMachine(l));
     }
 
-    [Fact] public void User_list_with_password_column_is_not_served_as_a_master()
+    [Fact] public void User_list_is_served_without_password_or_phone_columns()
     {
-        Assert.False(UserGate.IsHiddenMaster(Login()));
-        Assert.True(UserGate.IsHiddenMaster(PhoneLogin()));
-        var phoneOnly = Login(); phoneOnly.Options["PhoneColumn"] = "PHONE_ID";   // password column not set yet: the list stays hidden
-        Assert.True(UserGate.IsHiddenMaster(phoneOnly));
-        Assert.DoesNotContain(PlanBuilder.Build(new[] { PhoneLogin() }), p => p.key == "user-login");
+        var l = PhoneLogin(); l.Options["PasswordColumn"] = "REMARKS"; l.Options["PhoneColumn"] = "MOBILE_NO";
+        l.Columns.AddRange(new[] { "ACCESS_STR", "USER_PWD", "remarks", "PHONE_ID", "MOBILE_NO" });
+        l.Aliases["PIN"] = "ACCESS_STR"; l.Aliases["NAME"] = "USER_NAME";
+        Assert.False(UserGate.IsHiddenMaster(l));
+        var sent = UserGate.ForPhone(l);
+        Assert.Equal(new[] { "USER_ORA", "USER_NAME", "USER_ROLE" }, sent.Columns);
+        Assert.Equal(new[] { "NAME" }, sent.Aliases.Keys);
+        Assert.Equal("USER_ROLE", sent.FilterColumn);
+        Assert.Contains("ACCESS_STR", l.Columns);   // the server's own item is not changed
+        Assert.Contains(PlanBuilder.Build(new[] { l }), p => p.key == "user-login");
+    }
+
+    [Fact] public void User_list_with_only_secret_columns_is_not_served()
+    {
+        var l = PhoneLogin(); l.Columns.Clear(); l.Columns.AddRange(new[] { "ACCESS_STR", "PHONE_ID" });
+        Assert.True(UserGate.IsHiddenMaster(l));
+        Assert.DoesNotContain(PlanBuilder.Build(new[] { l }), p => p.key == "user-login");
     }
     [Fact] public void Token_carries_the_checked_user_and_old_tokens_without_it_still_open()
     {

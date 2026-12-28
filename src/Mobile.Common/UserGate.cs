@@ -54,10 +54,27 @@ public static class UserGate
     public static bool PhoneNotChecked(MasterItem login) => login.Opt("PhoneCheck", "").Equals("None", StringComparison.OrdinalIgnoreCase);
     public static string PhoneFormat(MasterItem login) => login.Opt("PhoneFormat", "Hmac");
 
-    // Items that are never served to phones as masters: the user list once it is used by the server-side phone login (PasswordColumn or
-    // PhoneColumn set in its OPTIONS) - so the users, their phone values or any password column never reach a phone.
+    // What a phone may download of an item. The user list ('user-login', agreed 28-Dec-2026) is served, but never with a password or phone
+    // value: those columns are dropped even when the settings list them (the server-side login still reads them itself). Other items: as set.
+    public static MasterItem ForPhone(MasterItem m)
+    {
+        if (!m.ItemKey.Equals(UserLogin, StringComparison.OrdinalIgnoreCase)) return m;
+        var secret = new[] { m.Opt("PasswordColumn", ""), m.Opt("PhoneColumn", ""), "PHONE_ID" };
+        bool Safe(string column) => !Ident.LooksLikeCredential(column) && !secret.Contains(column.Trim(), StringComparer.OrdinalIgnoreCase);
+        return new MasterItem
+        {
+            CfgId = m.CfgId, Mode = m.Mode, SeqNo = m.SeqNo, ItemKey = m.ItemKey, Description = m.Description, Op = m.Op,
+            SchemaSource = m.SchemaSource, Table = m.Table, FilterColumn = m.FilterColumn, FilterValues = m.FilterValues,
+            UnitFilter = m.UnitFilter, DocYearFilter = m.DocYearFilter, RequireListing = m.RequireListing, AllowClients = m.AllowClients,
+            Options = m.Options,
+            Columns = m.Columns.Where(Safe).ToList(),
+            Aliases = m.Aliases.Where(a => Safe(a.Value)).ToDictionary(a => a.Key, a => a.Value)
+        };
+    }
+
+    // a user list with nothing left to send after that is not served at all
     public static bool IsHiddenMaster(MasterItem m) => m.ItemKey.Equals(UserLogin, StringComparison.OrdinalIgnoreCase) &&
-        (m.Opt("PasswordColumn", "").Length > 0 || m.Opt("PhoneColumn", "").Length > 0);
+        ForPhone(m) is { Columns.Count: 0, Aliases.Count: 0 };
 
     // the stored password of the user (role filter applied); no row = unknown user. The password is only ever compared, never returned.
     public static BuiltQuery BuildPassword(MasterItem login, ControlRow row, string user)

@@ -348,9 +348,10 @@ v1.MapGet("/plan", (HttpContext c) =>
 v1.MapGet("/masters/{key}", async (HttpContext c, string key, int? offset, int? limit, CancellationToken ct) =>
 {
     var (row, items) = Cx(c);
-    // the user list is not served once it holds the password column of the server-side login (UserGate.IsHiddenMaster)
+    // the user list is served without its password and phone columns (UserGate.ForPhone)
     var item = items.FirstOrDefault(i => i.ItemKey.Equals(key, StringComparison.OrdinalIgnoreCase) && i.Op == OpType.Read && !UserGate.IsHiddenMaster(i));
     if (item == null) return Results.Json(new { success = false, message = "Unknown master." }, statusCode: 404);
+    item = UserGate.ForPhone(item);
     var paged = limit != null || offset != null;
     if (paged && (limit is null or < 1 or > MasterQuery.MaxPageSize || offset is < 0))
         return Results.Json(new { success = false, message = $"For a page send limit 1 to {MasterQuery.MaxPageSize} and offset 0 or more." }, statusCode: 400);
