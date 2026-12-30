@@ -28,6 +28,11 @@ using Mobile.Common;
 // per phone: USER_ID blank, PHONE_ID = the phone; the phone's user is in the client's USER_JAG, checked by API 2). Then:
 //   POST /gateway/v1/activate        x-api-key (APK key) + x-device-id  -> appConfig (version 5) + deviceSecret, given ONCE
 //   POST /gateway/v1/renew           x-device-id + x-device-secret     -> appConfig
+// One API 1 for two databases (30-Dec-2026, optional): the settings above are PRODUCTION; set all three of these to serve the LAB as well.
+//   Gateway__Lab__ConnectionString   the lab database
+//   Gateway__Lab__ConfigKey          the SAME key as on the lab's API 2
+//   Gateway__Lab__ApkKeys            the lab app's API key
+// activate picks the database by the app's API key (by the Phone ID if both apps use the same key), renew by the phone's secret (GatewaySides).
 var builder = WebApplication.CreateBuilder(args);
 builder.Host.UseWindowsService();   // runs as a Windows service when started by the service manager; an ordinary console program otherwise
 var cfg = builder.Configuration.GetSection("Gateway");
@@ -44,6 +49,15 @@ var apkKeys = ApkKeys.Parse(cfg["ApkKeys"]);
 var renewDays = int.TryParse(cfg["RenewDays"], out var rd) && rd is >= 1 and <= 365 ? rd : 90;
 // optional: also keep the phone's secret ENCRYPTED (MOBILE_CONTROL.SECRET_ENC) so Classic Staff Master can decode it; not set = hash only
 var secretEncKey = (cfg["SecretEncKey"] ?? "").Length >= 32 ? cfg["SecretEncKey"]! : null;
+// the databases served, production first
+var sides = new List<Side> { new("production", repo, sealer, apkKeys) };
+var lab = cfg.GetSection("Lab");
+if (new[] { lab["ConnectionString"], lab["ConfigKey"], lab["ApkKeys"] }.Count(v => !string.IsNullOrWhiteSpace(v)) is var labSet and > 0)
+{
+    var labKeys = ApkKeys.Parse(lab["ApkKeys"]);
+    if (labSet < 3 || labKeys.Count == 0) throw new InvalidOperationException("Gateway:Lab needs ConnectionString, ConfigKey and ApkKeys (16+ characters).");
+    sides.Add(new("lab", new ControlRepository(lab["ConnectionString"]!), new ConfigSealer(lab["ConfigKey"]!), labKeys));
+}
 
 builder.Services.AddRateLimiter(o =>
 {
@@ -63,8 +77,6 @@ var log = app.Logger;
 
 app.MapGet("/health", () => Results.Json(new { status = "ok", service = "Mobile.Gateway" }));
 
-static bool Same(string a, string b) =>
-    CryptographicOperations.FixedTimeEquals(SHA256.HashData(Encoding.UTF8.GetBytes(a)), SHA256.HashData(Encoding.UTF8.GetBytes(b)));
 static string Ip(HttpContext c) => c.Connection.RemoteIpAddress?.ToString() ?? "?";
 
 // (POST /gateway/v1/provision was removed: the company-login sign-in of the older app; the new APK uses /activate + /renew)
@@ -77,7 +89,7 @@ async Task<IResult> Activate(HttpContext c, CancellationToken ct)
 {
     var h = c.Request.Headers;
     string key = h["x-api-key"].ToString().Trim(), device = h["x-device-id"].ToString().Trim(), ip = Ip(c);
-    if (apkKeys.Count == 0)
+    if (sides.All(x => x.Keys.Count == 0))
         return Results.Json(new { success = false, message = "Phone activation is not set up on this server (Gateway__ApkKeys)." }, statusCode: 503);
     if (key.Length is 0 or > 200 || device.Length is 0 or > 60 || DeviceRepository.DeviceKey(device).Length < 6)
         return Results.Json(new { success = false, message = "Send x-api-key and x-device-id (the Phone ID) as headers." }, statusCode: 400);
@@ -85,18 +97,19 @@ async Task<IResult> Activate(HttpContext c, CancellationToken ct)
     if (gate.IsLocked(gk) || gateIp.IsLocked(ip))
         return Results.Json(new { success = false, reason = "locked", message = "Too many attempts. Try again in 15 minutes." }, statusCode: 429);
 
-    var release = ApkKeys.Match(apkKeys, key);
-    if (release == null)
+    var allowed = sides.Where(x => ApkKeys.Match(x.Keys, key) != null).ToList();   // two = both apps use this key
+    if (allowed.Count == 0)
     {
         gate.Fail(gk); gateIp.Fail(ip);
         log.LogWarning("Activate refused for {Phone} ({Ip}): api-key-invalid", pk, ip);
         return Results.Json(new { success = false, reason = "api-key-invalid", message = "This version of the app is no longer accepted. Install the latest version." }, statusCode: 401);
     }
-    var row = await repo.FindByPhone(device, ct);
+    var (side, row) = await GatewaySides.ByPhone(allowed, x => x.Repo.FindByPhone(device, ct), DateTime.Today);
+    var release = ApkKeys.Match(side.Keys, key)!;
     if (row == null)
     {
         gate.Fail(gk);
-        log.LogWarning("Phone {Phone} pressed Activate but is not activated ({Ip})", pk, ip);
+        log.LogWarning("Phone {Phone} pressed Activate but is not activated ({Ip}, {Side})", pk, ip, side.Name);
         return Results.Json(new { success = false, reason = "not-activated", phoneId = pk,
             message = "This phone is not activated yet. Share the Phone ID with the Classic Leaf2Cup Team and press Activate after their approval." }, statusCode: 403);
     }
@@ -113,15 +126,15 @@ async Task<IResult> Activate(HttpContext c, CancellationToken ct)
     }
     var secret = DeviceRepository.NewSecret();
     var secretEnc = secretEncKey == null ? null : SecretVault.Seal(secretEncKey, secret);
-    if (!await repo.CollectSecret(row.CtrlId, DeviceRepository.SecretHash(secret), secretEnc, release, ct))   // two presses at once: only one gets the secret
+    if (!await side.Repo.CollectSecret(row.CtrlId, DeviceRepository.SecretHash(secret), secretEnc, release, ct))   // two presses at once: only one gets the secret
     {
         log.LogWarning("Activate refused for {Phone} ({Ip}): already-activated (race)", pk, ip);
         return Results.Json(new { success = false, reason = "already-activated",
             message = "This phone has already been activated. Ask the Classic Leaf2Cup Team to reset the activation, then press Activate again." }, statusCode: 409);
     }
     gate.Clear(gk);
-    log.LogInformation("Phone {Phone} activated -> control {Id} (release {Release})", pk, row.CtrlId, release);
-    return Results.Json(new { success = true, deviceSecret = secret, appConfig = BuildPhoneConfig(c, row) });
+    log.LogInformation("Phone {Phone} activated -> control {Id} (release {Release}, {Side})", pk, row.CtrlId, release, side.Name);
+    return Results.Json(new { success = true, deviceSecret = secret, appConfig = BuildPhoneConfig(c, row, side.Sealer) });
 }
 app.MapPost("/gateway/v1/activate", (HttpContext c, CancellationToken ct) => Activate(c, ct)).RequireRateLimiting("provision");
 app.MapPost("/gateway/v1/activate-phone", (HttpContext c, CancellationToken ct) => Activate(c, ct)).RequireRateLimiting("provision");
@@ -136,8 +149,8 @@ async Task<IResult> Renew(HttpContext c, CancellationToken ct)
     string gk = DeviceRepository.DeviceKey(device) + "|" + ip;
     if (gate.IsLocked(gk)) return Results.Json(new { success = false, reason = "locked", message = "Too many wrong attempts. Try again in 15 minutes." }, statusCode: 429);
 
-    var pr = await repo.FindByPhone(device, ct);
-    if (pr?.SecretHash == null || !Same(DeviceRepository.SecretHash(secret), pr.SecretHash))
+    var (side, pr, matched) = await GatewaySides.BySecret(sides, x => x.Repo.FindByPhone(device, ct), DeviceRepository.SecretHash(secret));
+    if (pr == null || !matched)
     {
         gate.Fail(gk);
         log.LogWarning("Renew refused for {Phone} ({Ip}): {Why}", DeviceRepository.DeviceKey(device), ip, pr?.SecretHash == null ? "not activated" : "wrong secret");
@@ -150,9 +163,9 @@ async Task<IResult> Renew(HttpContext c, CancellationToken ct)
         return Results.Json(new { success = false, reason = "blocked", message = "The mobile access of this phone has been stopped. Contact the Classic Leaf2Cup Team." }, statusCode: 401);
     }
     gate.Clear(gk);
-    await repo.TouchRenewed(pr.CtrlId, ct);
-    log.LogInformation("Phone {Phone} renewed (control {Id})", DeviceRepository.DeviceKey(device), pr.CtrlId);
-    return Results.Json(new { success = true, appConfig = BuildPhoneConfig(c, pr) });
+    await side.Repo.TouchRenewed(pr.CtrlId, ct);
+    log.LogInformation("Phone {Phone} renewed (control {Id}, {Side})", DeviceRepository.DeviceKey(device), pr.CtrlId, side.Name);
+    return Results.Json(new { success = true, appConfig = BuildPhoneConfig(c, pr, side.Sealer) });
 }
 app.MapPost("/gateway/v1/renew", (HttpContext c, CancellationToken ct) => Renew(c, ct)).RequireRateLimiting("provision");
 
@@ -161,7 +174,7 @@ app.MapPost("/gateway/v1/renew", (HttpContext c, CancellationToken ct) => Renew(
 
 // appConfig version 5: a phone activated per phone (sql\14_phone_activation.sql). No passwords or keys of the phone's user in it: the user logs
 // in at API 2 (endpoints.login) with User ID + password; the sign-in token carries the phone (PhoneId), so API 2 knows which phone it is.
-object BuildPhoneConfig(HttpContext c, ControlRow row)
+object BuildPhoneConfig(HttpContext c, ControlRow row, ConfigSealer sealer)
 {
     var now = DateTimeOffset.UtcNow;
     var expires = now.AddHours(maxTokenHours);
@@ -207,3 +220,6 @@ object BuildPhoneConfig(HttpContext c, ControlRow row)
 }
 
 app.Run();
+
+// one database this API 1 serves: its connection, the key that seals its tokens and the app keys that lead to it
+record Side(string Name, ControlRepository Repo, ConfigSealer Sealer, Dictionary<string, string> Keys);
