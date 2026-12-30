@@ -361,6 +361,26 @@ public class ControlRepository
         P("c_rem", OracleDbType.Varchar2, Nul(c.Remarks)); P("c_opts", OracleDbType.Varchar2, Nul(c.Options));
     }
 
+    // A new phone row has no settings of its own, so it would use the database defaults. This gives it the same own settings as the company's
+    // newest other phone row of the same mode that has some (user-login PhoneCheck, machine, ...). Returns how many rows were copied (0 = none to copy).
+    public async Task<int> InheritSettings(long newCtrlId, string clientName, AppMode mode, CancellationToken ct = default)
+    {
+        using var con = new OracleConnection(_cs);
+        await con.OpenAsync(ct);
+        using var cmd = con.CreateCommand();
+        cmd.BindByName = true;
+        var cols = "APP_MODE, SEQ_NO, ITEM_KEY, DESCRIPTION, OP_TYPE, SCHEMA_SOURCE, TABLE_NAME, COLUMN_LIST, ALIASES, FILTER_COLUMN, FILTER_VALUES, UNIT_FILTER, " +
+                   "REQUIRE_LISTING, ALLOW_CLIENTS, UPDATE_KEY_COL, UPDATE_COL, UPDATE_MAXLEN, ACTIVE, REMARKS, OPTIONS, DOC_YEAR_FILTER";
+        cmd.CommandText = Cfg($"INSERT INTO @@CFG@@ (CFG_ID, CTRL_ID, {cols}) SELECT SEQ_MOBILE_MASTER_CONFIG.NEXTVAL, :nid, {cols} FROM @@CFG@@ s " +
+            "WHERE s.APP_MODE = :m AND s.CTRL_ID = (SELECT MAX(c.CTRL_ID) FROM CLASSICNEW.MOBILE_CONTROL c WHERE c.CTRL_ID <> :nid " +
+            "AND UPPER(TRIM(c.CLIENT_NAME_DISPLAY)) = UPPER(TRIM(:cn)) AND EXISTS (SELECT 1 FROM @@CFG@@ x WHERE x.CTRL_ID = c.CTRL_ID AND x.APP_MODE = :m)) " +
+            "AND NOT EXISTS (SELECT 1 FROM @@CFG@@ o WHERE o.CTRL_ID = :nid)");
+        cmd.Parameters.Add("nid", OracleDbType.Int64).Value = newCtrlId;
+        cmd.Parameters.Add("m", OracleDbType.Varchar2).Value = mode.ToString();
+        cmd.Parameters.Add("cn", OracleDbType.Varchar2).Value = clientName;
+        return await cmd.ExecuteNonQueryAsync(ct);
+    }
+
     public async Task<long> InsertConfig(ConfigRow c, CancellationToken ct = default)
     {
         using var con = new OracleConnection(_cs);

@@ -30,7 +30,6 @@ public sealed class MainForm : Form
     readonly ToolStripButton _deactivate = Ui.Tool("Deactivate", 0xE71A);
     readonly ToolStripButton _enable = Ui.Tool("Re-enable", 0xE768);
     readonly ToolStripButton _reissue = Ui.Tool("Re-issue activation", 0xE72C);
-    readonly ToolStripButton _client = Ui.Tool("Register at client...", 0xE77B);
     readonly ToolStripButton _decode = Ui.Tool("Decode secret key", 0xE8D7);
     readonly ToolStripLabel _mode = new("VIEW") { Alignment = ToolStripItemAlignment.Right, BackColor = Color.FromArgb(60, 74, 102), ForeColor = Color.White, Margin = new Padding(6, 8, 6, 8), Padding = new Padding(8, 0, 8, 0) };
     readonly ToolStrip _bar = new() { Dock = DockStyle.Top, GripStyle = ToolStripGripStyle.Hidden, ShowItemToolTips = true, Padding = new Padding(4, 2, 4, 2) };
@@ -79,7 +78,7 @@ public sealed class MainForm : Form
         _grid.GridColor = Color.FromArgb(214, 219, 227);
 
         _bar.Renderer = new ToolbarRenderer { Danger = _delete };
-        foreach (var b in new[] { _close, _new, _edit, _delete, _activate, _deactivate, _enable, _reissue, _client, _decode })
+        foreach (var b in new[] { _close, _new, _edit, _delete, _activate, _deactivate, _enable, _reissue, _decode })
         {
             b.Image = Ui.Glyph((int)b.Tag!, LogicalToDeviceUnits(16), b == _delete ? Color.FromArgb(185, 28, 28) : slate);
             _bar.Items.Add(b); _bar.Items.Add(new ToolStripSeparator());
@@ -116,7 +115,6 @@ public sealed class MainForm : Form
         _deactivate.Click += async (_, _) => await SetStatusAsync(false);
         _enable.Click += async (_, _) => await SetStatusAsync(true);
         _reissue.Click += async (_, _) => await ReissueAsync();
-        _client.Click += (_, _) => { if (Selected() is { } r) { using var d = new ClientDialog(r, Font, _dbName == "" ? null : (_dbName, _s.Host, int.TryParse(_s.Port, out var cp) ? cp : 1521)); d.ShowDialog(this); } };
         _decode.Click += async (_, _) => await DecodeAsync();
     }
 
@@ -219,7 +217,6 @@ public sealed class MainForm : Form
         _deactivate.Enabled = r is { Active: true };
         _enable.Enabled = r is { Active: false };
         _reissue.Enabled = r is { Active: true, SecretHash: not null };
-        _client.Enabled = r != null;
         _decode.Enabled = _cfg.CanDecode && r is { SecretHash: not null };   // greyed out unless switched on in appsettings.json
     }
 
@@ -287,7 +284,7 @@ public sealed class MainForm : Form
             var id = await insert();
             await LoadAsync(id);
             MessageBox.Show(this, $"Phone {PhoneIds.Key(phoneId)} activated for {company} (Id {id}).\n\n" +
-                                  "Next: register it at the client (USER_JAG, and M_MACHINE), then the user presses Activate on the phone.",
+                                  "Next: the user presses Activate on the phone, then logs in.",
                 Text, MessageBoxButtons.OK, MessageBoxIcon.Information);
         }
         catch (Exception ex) when (ControlRepository.IsDuplicateLogin(ex))
@@ -302,8 +299,7 @@ public sealed class MainForm : Form
         if (!r.IsPhoneRow) { await DeleteCompanyAsync(r); return; }
         var q = $"Delete the row of phone {r.PhoneKey} for {r.ClientName} (Id {r.CtrlId}, {(r.Active ? "ACTIVE" : "deactivated")})?\n\n" +
                 "The row is removed for good and cannot be brought back. To stop a phone but keep its record, use Deactivate instead.\n\n" +
-                (r.Active ? "The phone stops at its next renewal at API 1. " : "") +
-                "Its registration at the client is not removed: if it is registered there, first use Register at client > Remove phone.";
+                (r.Active ? "The phone stops at its next renewal at API 1." : "");
         if (MessageBox.Show(this, q, Text, MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
         try
         {
@@ -337,7 +333,7 @@ public sealed class MainForm : Form
         var r = Selected(); if (r == null || _repo == null) return;
         var q = active
             ? $"Re-enable phone {r.PhoneKey} for {r.ClientName}?"
-            : $"Deactivate phone {r.PhoneKey} for {r.ClientName}?\n\nIt stops at its next renewal at API 1. To stop it sooner, also remove it from the client's USER_JAG (Register at client > Remove).";
+            : $"Deactivate phone {r.PhoneKey} for {r.ClientName}?\n\nIt stops at its next renewal at API 1.";
         if (MessageBox.Show(this, q, Text, MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
         try
         {

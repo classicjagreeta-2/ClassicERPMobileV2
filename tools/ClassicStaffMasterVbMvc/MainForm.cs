@@ -27,7 +27,6 @@ public sealed class MainForm : Form
     readonly ToolStripButton _new = Ui.Tool("New", 0xE710);
     readonly ToolStripButton _edit = Ui.Tool("Edit", 0xE70F);
     readonly ToolStripButton _delete = Ui.Tool("Delete", 0xE74D);
-    readonly ToolStripButton _client = Ui.Tool("Register at client", 0xE77B);
     readonly ToolStripButton _deactivate = Ui.Tool("Deactivate", 0xE71A);
     readonly ToolStripButton _enable = Ui.Tool("Re-enable", 0xE768);
     readonly ToolStripButton _reissue = Ui.Tool("Re-issue activation", 0xE72C);
@@ -76,7 +75,7 @@ public sealed class MainForm : Form
         _grid.GridColor = Color.FromArgb(214, 219, 227);
 
         _bar.Renderer = new ToolbarRenderer { Danger = _delete };
-        foreach (var b in new[] { _close, _new, _edit, _delete, _client, _deactivate, _enable, _reissue })
+        foreach (var b in new[] { _close, _new, _edit, _delete, _deactivate, _enable, _reissue })
         {
             b.Image = Ui.Glyph((int)b.Tag!, LogicalToDeviceUnits(16), b == _delete ? Color.FromArgb(185, 28, 28) : slate);
             _bar.Items.Add(b); _bar.Items.Add(new ToolStripSeparator());
@@ -101,7 +100,6 @@ public sealed class MainForm : Form
         _new.Click += async (_, _) => await NewAsync();
         _edit.Click += async (_, _) => await EditAsync();
         _delete.Click += async (_, _) => await DeleteAsync();
-        _client.Click += (_, _) => { if (Selected() is { } r) Register(r); };
         _deactivate.Click += async (_, _) => await SetStatusAsync(false);
         _enable.Click += async (_, _) => await SetStatusAsync(true);
         _reissue.Click += async (_, _) => await ReissueAsync();
@@ -184,7 +182,7 @@ public sealed class MainForm : Form
     {
         var r = _repo == null ? null : Selected();
         _new.Enabled = _repo != null;
-        _edit.Enabled = _delete.Enabled = _client.Enabled = r != null;
+        _edit.Enabled = _delete.Enabled = r != null;
         _deactivate.Enabled = r is { Active: true };
         _enable.Enabled = r is { Active: false };
         _reissue.Enabled = r is { Active: true, SecretHash: not null };
@@ -198,8 +196,6 @@ public sealed class MainForm : Form
         try { return dlg.ShowDialog(this) == DialogResult.OK ? dlg.Result : null; }
         finally { _mode.Text = "VIEW"; }
     }
-
-    void Register(ControlRow r) { using var d = new RegisterForm(r, Font, _db); d.ShowDialog(this); }
 
     // one change of MOBILE_CONTROL, then the list is read again. The change returns the row to select; null = the row was not there any more.
     async Task<bool> Run(string what, Func<ControlRepository, Task<long?>> change)
@@ -219,9 +215,15 @@ public sealed class MainForm : Form
         if (OpenForm("NEW", null) is not { } row) return;
         long id = 0;
         if (!await Run("Saving the phone", async repo => id = await repo.InsertPhoneRow(row, ActivatedBy))) return;
-        if (_all.FirstOrDefault(r => r.CtrlId == id) is { } saved &&
-            MessageBox.Show(this, $"Phone {saved.PhoneKey} is saved as {saved.Mode} for {saved.ClientName} (Id {id}).\n\nIt can log in only after it is registered at the client. Register it now?",
-                Text, MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes) Register(saved);
+        if (_all.FirstOrDefault(r => r.CtrlId == id) is not { } saved) return;
+        // the new row starts with the same own settings as the company's other phones. No "Register at client" (agreed 30-Dec-2026).
+        try
+        {
+            var copied = await _repo!.InheritSettings(id, saved.ClientName, saved.Mode);
+            if (copied > 0) _status.Text = $"Phone {saved.PhoneKey}: {copied} setting row(s) copied from the company's other phone.";
+        }
+        catch (Exception ex) { Warn("The phone is saved, but the company's settings could not be copied to it:\n" + Ui.FirstLine(ex.Message)); }
+        Info($"Phone {saved.PhoneKey} is saved as {saved.Mode} for {saved.ClientName} (Id {id}).\n\nPress Activate on the phone, then log in with the ERP user.");
     }
 
     async Task EditAsync()
@@ -232,13 +234,11 @@ public sealed class MainForm : Form
                 "\n\nThe phone gets the change at its next renewal. If it is needed now: Re-issue activation, then press Activate on the phone."));
     }
 
-    // Delete = the client's tables first (RegisterForm, which holds the client login and the Phone ID key), then the MOBILE_CONTROL row
+    // Delete = the MOBILE_CONTROL row only; the client's tables are not touched
     async Task DeleteAsync()
     {
         if (Selected() is not { } r) return;
-        var sameId = _all.Where(x => x.IsPhoneRow && x.CtrlId != r.CtrlId && x.PhoneKey == r.PhoneKey).ToList();
-        using (var d = new RegisterForm(r, Font, _db, sameId))
-            if (d.ShowDialog(this) != DialogResult.OK) return;
+        if (!Ask($"Delete the row of phone {r.PhoneKey} of {r.ClientName} (Id {r.CtrlId})?\n\nIt cannot be brought back. To stop a phone but keep its record, use Deactivate.")) return;
         await Run("Deleting", async repo => await repo.DeletePhone(r.CtrlId) ? r.CtrlId : null);
     }
 
@@ -246,7 +246,7 @@ public sealed class MainForm : Form
     {
         if (Selected() is not { } r) return;
         if (Ask(active ? $"Re-enable phone {r.PhoneKey} of {r.ClientName}?"
-                : $"Deactivate phone {r.PhoneKey} of {r.ClientName}?\n\nIt stops at its next renewal at API 1. To stop it sooner, also use Register at client > Remove phone."))
+                : $"Deactivate phone {r.PhoneKey} of {r.ClientName}?\n\nIt stops at its next renewal at API 1."))
             await Run("Changing the status", async repo => await repo.SetStatus(r.CtrlId, active) ? r.CtrlId : null);
     }
 
