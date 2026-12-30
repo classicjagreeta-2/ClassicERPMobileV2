@@ -191,7 +191,7 @@ public sealed class MainForm : Form
     // ---------------------------------------------------------------- actions
     ControlRow? OpenForm(string mode, ControlRow? row)
     {
-        using var dlg = new PhoneForm(_all, Font, row);
+        using var dlg = new PhoneForm(_all, Font, _db, row);
         _mode.Text = mode;
         try { return dlg.ShowDialog(this) == DialogResult.OK ? dlg.Result : null; }
         finally { _mode.Text = "VIEW"; }

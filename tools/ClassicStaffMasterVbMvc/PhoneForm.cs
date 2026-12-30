@@ -18,6 +18,7 @@ public sealed class PhoneForm : Form
     readonly CheckBox _active = new() { Text = "Active", AutoSize = true, Checked = true };
     readonly Label _techInfo = new() { AutoSize = true, MaximumSize = new Size(560, 0), ForeColor = SystemColors.GrayText };
     readonly ControlRow? _edit;
+    readonly string? _fileKey;   // the API 2 key of the connected database's start file (LAB_ / PRODUCT_), null = none
     string _lastUnit = "";   // the Unit typed before VB was chosen, given back when MVC is chosen again
 
     public ControlRow Result { get; private set; } = new();
@@ -25,9 +26,11 @@ public sealed class PhoneForm : Form
     static TextBox Upper(int max) => new() { MaxLength = max, CharacterCasing = CharacterCasing.Upper };
     AppMode? Chosen => _tech.SelectedIndex switch { 0 => AppMode.VB, 1 => AppMode.MVC, _ => null };
 
-    public PhoneForm(IEnumerable<ControlRow> rows, Font font, ControlRow? edit = null)
+    public PhoneForm(IEnumerable<ControlRow> rows, Font font, SavedDatabase? db, ControlRow? edit = null)
     {
         _edit = edit;
+        var (fileKey, keyNote) = Api2KeyFile.Read(db);
+        _fileKey = fileKey;
         var list = rows.OrderBy(r => r.ClientName).ThenBy(r => r.CtrlId).ToList();
         Text = edit == null ? "New phone" : $"Edit phone - Id {edit.CtrlId}"; StartPosition = FormStartPosition.CenterParent; FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = MinimizeBox = false; ShowInTaskbar = false; AutoSize = true; AutoSizeMode = AutoSizeMode.GrowAndShrink;
@@ -61,6 +64,9 @@ public sealed class PhoneForm : Form
         Put("API 2 address *", _ip, "API 2 port *", _port);
         Put("API 2 key *", _key, "Token minutes", _minutes);
         Put("Database *", _db, "Database port *", _dbPort);
+        if (_fileKey != null && edit != null && !string.IsNullOrEmpty(edit.Api2Key) && edit.Api2Key != _fileKey)
+            keyNote += " The row had a different key: Save replaces it.";
+        Put("", new Label { Text = keyNote, AutoSize = true, MaximumSize = new Size(560, 0), ForeColor = SystemColors.GrayText });
         Put("Schema *", _schema, "Activated by", new Label { Text = MainForm.ActivatedBy, AutoSize = true, TextAlign = ContentAlignment.MiddleLeft });
         Put("Valid from", _from, "Valid to", _to);
         var hint = new Label { AutoSize = true, MaximumSize = new Size(700, 0), ForeColor = SystemColors.GrayText, Margin = new Padding(0, 6, 0, 0),
@@ -79,6 +85,8 @@ public sealed class PhoneForm : Form
             if (edit.ActiveDate is { } a) { _from.Value = a.Date; _from.Checked = true; } else _from.Checked = false;
             if (edit.Validity is { } v) { _to.Value = v.Date; _to.Checked = true; } else _to.Checked = false;
         }
+
+        if (_fileKey != null) _key.Text = _fileKey;
 
         var ok = new Button { Text = "Save" }; var cancel = new Button { Text = "Cancel", DialogResult = DialogResult.Cancel };
         Ui.Btn(ok); Ui.Btn(cancel);
@@ -111,7 +119,7 @@ public sealed class PhoneForm : Form
     {
         _unit.Text = ""; _lastUnit = r.Unit ?? ""; _tech.SelectedIndex = r.Mode == AppMode.VB ? 0 : 1; ShowTechnology();
         _name.Text = r.ClientName; _loca.Text = r.Loca ?? ""; _main.Text = r.MainUnit ?? ""; _doc.Text = r.DocYear ?? "";
-        _ip.Text = r.IpAddress; _port.Value = Math.Clamp(r.HostedPort, 1, 65535); _key.Text = r.Api2Key ?? ""; _minutes.Value = Math.Clamp(r.TokenMinutes, 0, 44640);
+        _ip.Text = r.IpAddress; _port.Value = Math.Clamp(r.HostedPort, 1, 65535); _key.Text = _fileKey ?? r.Api2Key ?? ""; _minutes.Value = Math.Clamp(r.TokenMinutes, 0, 44640);
         _db.Text = r.DatabaseName; _dbPort.Value = Math.Clamp(r.DatabasePort, 1, 65535); _schema.Text = r.SchemaName;
         if (r.Validity is { } v && v.Date >= DateTime.Today) { _to.Value = v.Date; _to.Checked = true; }
     }
